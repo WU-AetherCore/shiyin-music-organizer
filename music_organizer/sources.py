@@ -122,6 +122,8 @@ class ClientManager:
                 return self._clients[source]
         try:
             instance = self._build(source)
+            if instance is not None:
+                _apply_override(instance, source)
         except Exception:
             instance = None
         with self._lock:
@@ -141,6 +143,47 @@ def warmup() -> None:
 
 
 MANAGER = ClientManager()
+_OVERRIDE_LOCK = threading.Lock()
+
+
+def _override_file():
+    try:
+        from .paths import get_paths
+
+        return get_paths().home / "source-overrides.json"
+    except Exception:
+        return Path.home() / ".music-organizer-source-overrides.json"
+
+
+def load_overrides() -> Dict[str, str]:
+    try:
+        raw = json.loads(_override_file().read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in raw.items() if v}
+    except Exception:
+        return {}
+
+
+def save_override(source: str, code: str) -> None:
+    with _OVERRIDE_LOCK:
+        data = load_overrides()
+        if code.strip():
+            data[source] = code
+        else:
+            data.pop(source, None)
+        path = _override_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with MANAGER._lock:
+        MANAGER._clients.pop(source, None)
+
+
+def _apply_override(client, source: str) -> None:
+    code = load_overrides().get(source, "").strip()
+    if not code:
+        return
+    compile(code, f"<source-override:{source}>", "exec")
+    exec(code, {"client": client, "musicdl": musicdl, "__name__": "source_override"})
+
 
 
 class TrackRegistry:

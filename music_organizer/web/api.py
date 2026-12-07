@@ -38,6 +38,7 @@ from ..artists import (
     group_artist_tracks,
     load_image_cache,
     prefetch_artist_image,
+    queue_artist_images,
 )
 import threading
 from ..textutil import (
@@ -383,6 +384,12 @@ def list_artists():
             continue
         first = group["tracks"][0]
         data = track_json(first)
+        image = images.get(key, "") or images.get(artist_key(name), "")
+        if not image:
+            for variant in group.get("names", {}):
+                image = images.get(artist_key(variant), "")
+                if image:
+                    break
         album_names = {
             str(track.get("album") or "未知专辑").strip() or "未知专辑"
             for track in group["tracks"]
@@ -393,7 +400,7 @@ def list_artists():
         item = {
             "name": name,
             "cover_url": data.get("cover_url") or "",
-            "image_url": (images.get(key, "") + "?param=240y240") if images.get(key) and "music.126.net" in images.get(key, "") and "?" not in images.get(key, "") else images.get(key, ""),
+            "image_url": (image + "?param=240y240") if image and "music.126.net" in image and "?" not in image else image,
             "track_count": len(group["tracks"]),
             "album_count": len(album_names),
             "duration": duration,
@@ -401,6 +408,7 @@ def list_artists():
         }
         items.append(item)
     items.sort(key=lambda item: (-item["track_count"], item["name"]))
+    queue_artist_images([item["name"] for item in items if not item["image_url"]], _paths())
     return jsonify({"ok": True, "items": items, "total": len(items)})
 
 
@@ -709,6 +717,32 @@ def source_lyric(token: str):
     if not entry:
         return jsonify({"ok": False, "lyric": ""})
     return jsonify({"ok": True, "lyric": getattr(entry["song_info"], "lyric", "") or ""})
+
+
+@bp.get("/source/override/<source>")
+def source_override_get(source: str):
+    from .. import sources
+
+    if source not in sources.SUPPORTED_SOURCES:
+        raise ApiError("未知音源")
+    return jsonify({"ok": True, "source": source, "code": sources.load_overrides().get(source, "")})
+
+
+@bp.post("/source/override")
+def source_override_save():
+    from .. import sources
+
+    body = _body()
+    source = str(body.get("source") or "").strip()
+    code = str(body.get("code") or "")
+    if source not in sources.SUPPORTED_SOURCES:
+        raise ApiError("未知音源")
+    try:
+        compile(code, f"<source-override:{source}>", "exec") if code.strip() else None
+    except SyntaxError as exc:
+        raise ApiError(f"代码语法错误：{exc.msg}（第 {exc.lineno} 行）")
+    sources.save_override(source, code)
+    return jsonify({"ok": True})
 
 
 @bp.get("/tracks/<int:track_id>")

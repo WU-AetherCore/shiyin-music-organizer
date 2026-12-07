@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
 import urllib.parse
 import urllib.request
@@ -16,6 +17,10 @@ from .textutil import clean_spaces, normalize_key, to_simplified
 _CACHE_LOCK = threading.Lock()
 _PREFETCH_LOCK = threading.Lock()
 _PREFETCH: set = set()
+_BULK_QUEUE: "queue.Queue" = queue.Queue()
+_BULK_LOCK = threading.Lock()
+_BULK_STARTED = False
+_BULK_QUEUED: set = set()
 
 
 def display_artist(name: str) -> str:
@@ -121,6 +126,35 @@ def prefetch_artist_image(name: str, paths: AppPaths) -> None:
             _PREFETCH.discard(key)
 
 
+def _bulk_worker() -> None:
+    while True:
+        name, paths = _BULK_QUEUE.get()
+        key = artist_key(name)
+        try:
+            prefetch_artist_image(name, paths)
+        finally:
+            with _BULK_LOCK:
+                _BULK_QUEUED.discard(key)
+            _BULK_QUEUE.task_done()
+
+
+def queue_artist_images(names: Iterable[str], paths: AppPaths) -> None:
+    """为歌手页上缺失的头像排队后台抓取，避免新歌手一直灰头像。"""
+    global _BULK_STARTED
+    with _BULK_LOCK:
+        if not _BULK_STARTED:
+            _BULK_STARTED = True
+            for index in range(4):
+                threading.Thread(target=_bulk_worker, name=f"artist-image-bulk-{index}", daemon=True).start()
+        cached = load_image_cache(paths)
+        for name in names:
+            key = artist_key(name)
+            if not key or key in cached or key in _BULK_QUEUED:
+                continue
+            _BULK_QUEUED.add(key)
+            _BULK_QUEUE.put((name, paths))
+
+
 def fetch_artist_image(name: str, paths: AppPaths) -> str:
     key = artist_key(name)
     if not key:
@@ -130,6 +164,18 @@ def fetch_artist_image(name: str, paths: AppPaths) -> str:
         if cache.get(key):
             return cache[key]
     query = display_artist(name)
+    chosen = _search_netease_artist(query) or _search_itunes_artist(query)
+    if chosen:
+        if "music.126.net" in chosen and "?" not in chosen:
+            chosen = chosen + "?param=240y240"
+        with _CACHE_LOCK:
+            cache = load_image_cache(paths)
+            cache[key] = chosen
+            _save_image_cache(paths, cache)
+    return chosen
+
+
+def _search_netease_artist(query: str) -> str:
     url = "https://music.163.com/api/search/get/web?csrf_token=&s=" + urllib.parse.quote(query) + "&type=100&offset=0&total=true&limit=5"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://music.163.com/"})
     try:
@@ -139,24 +185,41 @@ def fetch_artist_image(name: str, paths: AppPaths) -> str:
         return ""
     artists = (payload.get("result") or {}).get("artists") or []
     wanted = normalize_key(query)
-    chosen = ""
     for artist in artists:
         candidate = str(artist.get("name") or "")
         pic = str(artist.get("picUrl") or "")
         if not pic.startswith("http"):
             continue
         if normalize_key(candidate) == wanted or normalize_key(candidate).startswith(wanted):
-            chosen = pic
-            break
-    if not chosen and artists:
+            return pic
+    if artists:
         pic = str(artists[0].get("picUrl") or "")
         if pic.startswith("http"):
-            chosen = pic
-    if chosen:
-        if "music.126.net" in chosen and "?" not in chosen:
-            chosen = chosen + "?param=240y240"
-        with _CACHE_LOCK:
-            cache = load_image_cache(paths)
-            cache[key] = chosen
-            _save_image_cache(paths, cache)
-    return chosen
+            return pic
+    return ""
+
+
+def _search_itunes_artist(query: str) -> str:
+    """网易云搜不到时的备用封面源。"""
+    url = "https://itunes.apple.com/search?term=" + urllib.parse.quote(query) + "&entity=song&limit=8"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=7) as response:
+            payload = json.loads(response.read().decode("utf-8", "ignore"))
+    except Exception:
+        return ""
+    wanted = normalize_key(query)
+    fallback = ""
+    for item in payload.get("results") or []:
+        artist = str(item.get("artistName") or "")
+        art = str(item.get("artworkUrl100") or item.get("artworkUrl60") or "")
+        if not art.startswith("http"):
+            continue
+        art = art.replace("100x100bb", "300x300bb").replace("60x60bb", "300x300bb")
+        if not fallback:
+            fallback = art
+        artist_value = normalize_key(artist)
+        if artist_value == wanted or artist_value.startswith(wanted):
+            return art
+    return fallback
+

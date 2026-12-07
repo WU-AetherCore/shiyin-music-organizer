@@ -875,11 +875,11 @@ function loadArtistImages() {
       const result = await api('/api/artist-image?name=' + encodeURIComponent(img.dataset.artistImage));
       if (result && result.url) {
         img.src = result.url;
-      } else if (attempt < 1) {
+      } else if (attempt < 4) {
         setTimeout(() => {
           img.dataset.loaded = '';
           load(img, attempt + 1);
-        }, 3200);
+        }, 2500);
       }
     } catch (err) {
       // 接口失败时保留歌曲封面作为头像
@@ -909,6 +909,7 @@ function sourceStore() {
     state.sources = {
       catalog: [],
       selected: new Set(Array.isArray(saved.sources) ? saved.sources : []),
+      labels: saved.labels && typeof saved.labels === 'object' ? saved.labels : {},
       items: [],
       query: typeof saved.query === 'string' ? saved.query : '',
       onlyLossless: Boolean(saved.onlyLossless),
@@ -933,6 +934,7 @@ function saveSourcePrefs() {
   try {
     localStorage.setItem('morg.sourcePrefs', JSON.stringify({
       sources: [...s.selected],
+      labels: s.labels || {},
       onlyLossless: s.onlyLossless,
       query: s.query,
       volume: s.volume,
@@ -949,10 +951,38 @@ function renderSourceChips() {
   const wrap = $('#sourceChips');
   if (!wrap) return;
   wrap.innerHTML = s.catalog.map((source) => `
-    <button class="source-chip ${s.selected.has(source.id) ? 'on' : ''}" data-action="source-toggle" data-source="${esc(source.id)}">
-      <span class="source-dot"></span>${esc(source.label)}
+    <button class="source-chip ${s.selected.has(source.id) ? 'on' : ''}" data-action="source-toggle" data-source="${esc(source.id)}" title="双击修改音源名称/启用状态">
+      <span class="source-dot"></span>${esc(s.labels[source.id] || source.label)}
     </button>`).join('');
 }
+
+function sourceLabel(sourceId) {
+  const s = sourceStore();
+  const source = s.catalog.find((item) => item.id === sourceId);
+  return (s.labels && s.labels[sourceId]) || (source && source.label) || sourceId;
+}
+
+function editSource(sourceId) {
+  const s = sourceStore();
+  const source = s.catalog.find((item) => item.id === sourceId);
+  if (!source) return;
+  const label = s.labels[sourceId] || source.label;
+  const enabled = s.selected.has(sourceId);
+  api(`/api/source/override/${encodeURIComponent(sourceId)}`).then((data) => {
+    const code = (data && data.code) || '';
+    openModal(`
+    <div class="modal-head"><div><div class="modal-title">编辑音源</div><div class="modal-sub">修改名称、启用状态或客户端代码</div></div><button class="icon-btn modal-close" data-action="close-modal">${ICONS.close}</button></div>
+    <div class="modal-body">
+      <label class="field"><span>显示名称</span><input class="input" id="sourceEditLabel" value="${esc(label)}" maxlength="24"></label>
+      <label class="field"><span>musicdl 客户端</span><input class="input" value="${esc(source.id)}" disabled></label>
+      <label class="source-edit-check"><input type="checkbox" id="sourceEditEnabled" ${enabled ? 'checked' : ''}> 启用这个音源</label>
+      <label class="field"><span>源补丁代码（Python，可选）</span><textarea class="input source-code-editor" id="sourceEditCode" spellcheck="false" placeholder="# 可用变量：client（musicdl 客户端实例）&#10;# 例：client.default_search_headers = {'User-Agent': '...', 'Referer': '...'}&#10;# 也可覆盖 client 的 URL / 请求方法，保存后自动重新初始化该音源">${esc(code)}</textarea></label>
+      <p class="source-edit-hint">平台接口变更时，可在这里修改该源客户端的请求头、Cookie、URL 或方法；保存后立即写入本地并重新初始化音源，无需重启程序。留空则恢复官方客户端。</p>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="reset-source-edit" data-source="${esc(sourceId)}">恢复默认</button><button class="btn btn-primary" data-action="save-source-edit" data-source="${esc(sourceId)}">保存并更新</button></div>`);
+  }).catch((err) => toast(err.message, 'err'));
+}
+
 
 function sourceVisibleItems() {
   const s = sourceStore();
@@ -1025,7 +1055,10 @@ function renderSources() {
           <h1>音源</h1>
           <p>在线搜索、试听并下载音乐到当前曲库目录</p>
         </div>
-        <div class="sources-hero-badge">独立搜索 · 不混入本地搜索</div>
+        <div class="source-notice">
+          <b>音源可用性说明</b>
+          <span>下方音源来自 musicdl，不能保证长期可用。若某个源失效，可停用它并启用其他源；双击音源名称可修改名称和启用状态，保存后会记住。</span>
+        </div>
       </section>
       <section class="source-search-card">
         <div class="source-chip-row" id="sourceChips">${s.catalog.length ? '' : '<span class="dim">正在加载音源…</span>'}</div>
@@ -4630,7 +4663,52 @@ async function handleAction(action, el, event) {
       else source.selected.add(id);
       if (!source.selected.size) source.selected.add(id);
       saveSourcePrefs();
+      el.classList.toggle('on', source.selected.has(id));
+      break;
+    }
+    case 'save-source-edit': {
+      const source = sourceStore();
+      const id = el.dataset.source || '';
+      const labelInput = $('#sourceEditLabel');
+      const enabledInput = $('#sourceEditEnabled');
+      const codeInput = $('#sourceEditCode');
+      const label = labelInput ? labelInput.value.trim() : '';
+      const code = codeInput ? codeInput.value : '';
+      try {
+        await api('/api/source/override', { method: 'POST', body: { source: id, code } });
+      } catch (err) {
+        toast('音源代码保存失败：' + err.message, 'err', 5000);
+        return;
+      }
+      if (label) source.labels[id] = label;
+      else delete source.labels[id];
+      if (enabledInput) {
+        if (enabledInput.checked) source.selected.add(id);
+        else source.selected.delete(id);
+      }
+      if (!source.selected.size && source.catalog.length) source.selected.add(source.catalog[0].id);
+      saveSourcePrefs();
+      closeModal();
       renderSourceChips();
+      toast('音源已更新，新的代码已生效');
+      break;
+    }
+    case 'reset-source-edit': {
+      const source = sourceStore();
+      const id = el.dataset.source || '';
+      try {
+        await api('/api/source/override', { method: 'POST', body: { source: id, code: '' } });
+      } catch (err) {
+        toast(err.message, 'err');
+        return;
+      }
+      delete source.labels[id];
+      const item = source.catalog.find((row) => row.id === id);
+      if (item && item.default) source.selected.add(id);
+      saveSourcePrefs();
+      closeModal();
+      renderSourceChips();
+      toast('已恢复默认音源设置');
       break;
     }
     case 'source-search':
@@ -5232,7 +5310,14 @@ function handleAudioError() {
 
 function bindEvents() {
   buildEqBars();
-  document.addEventListener('click', (event) => {
+  document.addEventListener('dblclick', (event) => {
+    const chip = event.target.closest('.source-chip');
+    if (chip && state.route === 'sources') {
+      event.preventDefault();
+      editSource(chip.dataset.source || '');
+    }
+  });
+  document.addEventListener('click', async (event) => {
     if (event.target.matches('input[type="checkbox"]')) return;
     const scope = event.target.closest('#scopeChips .seg');
     if (scope) {
@@ -5409,8 +5494,8 @@ function bindEvents() {
       event.preventDefault();
       togglePlay();
     }
-    if (event.key === 'ArrowRight') { audio.currentTime = Math.min((audio.duration || 0), audio.currentTime + 5); }
-    if (event.key === 'ArrowLeft') { audio.currentTime = Math.max(0, audio.currentTime - 5); }
+    if (event.key === 'ArrowRight' && !event.altKey) { audio.currentTime = Math.min((audio.duration || 0), audio.currentTime + 5); }
+    if (event.key === 'ArrowLeft' && !event.altKey) { audio.currentTime = Math.max(0, audio.currentTime - 5); }
   });
 
   // 点击遮罩关闭弹窗 / 抽屉
