@@ -33,8 +33,8 @@ def _query():
 def test_build_query_uses_tags_and_filename():
     query = _query()
     assert query.title == "晴天"
-    assert query.artist == "周杰倫"
-    assert ("晴天", "周杰倫") in query.pairs
+    assert query.artist == "周杰伦"
+    assert ("晴天", "周杰伦") in query.pairs
     # 文件夹里的歌手也作为候选（繁简会被归一化，因此只比较归一化后的值）
     from music_organizer.textutil import normalize_key
 
