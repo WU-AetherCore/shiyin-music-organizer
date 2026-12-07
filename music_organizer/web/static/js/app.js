@@ -3646,7 +3646,7 @@ async function loadTrack(track) {
     audio.src = `/api/source/stream/${track.source_token}`;
     showPlayerBar();
     playAudioSafe();
-    document.title = `${track.title} · 音源试听`;
+    document.title = `${track.title} · 音源试听 · 本地音乐整理小插件`;
     startPlayTimer();
     await loadSourceLyricsGlobal(track.source_token);
     renderSourceResults();

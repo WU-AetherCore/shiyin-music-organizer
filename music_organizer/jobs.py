@@ -281,6 +281,17 @@ def start_scan(config: Config, paths: Optional[AppPaths] = None, manager: Option
         job.log(job.message)
         config.set("automation.last_scan_at", _now()).save()
         try:
+            from .artists import group_artist_tracks, load_image_cache, queue_artist_images
+
+            groups = group_artist_tracks(db.all_tracks(paths))
+            cached = load_image_cache(paths)
+            queue_artist_images(
+                [group["name"] for group in groups.values() if group["key"] not in cached],
+                paths,
+            )
+        except Exception as exc:
+            job.log(f"歌手头像排队失败：{exc}")
+        try:
             org = config.get("organization") or {}
             if org.get("enabled") and result.new_ids and str(org.get("mode") or "") != "keep":
                 from .filemanager import FileManager
