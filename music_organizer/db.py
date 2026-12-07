@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -107,7 +108,17 @@ def _db_path(paths: Optional[AppPaths] = None) -> Path:
 def get_conn(paths: Optional[AppPaths] = None):
     paths = paths or get_paths()
     paths.ensure()
-    conn = sqlite3.connect(str(_db_path(paths)), timeout=30)
+    conn = None
+    last_error = None
+    for attempt in range(4):
+        try:
+            conn = sqlite3.connect(str(_db_path(paths)), timeout=30)
+            break
+        except sqlite3.OperationalError as exc:
+            last_error = exc
+            time.sleep(0.35 * (attempt + 1))
+    if conn is None:
+        raise last_error or sqlite3.OperationalError("unable to open database file")
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -492,6 +503,19 @@ def list_tracks(
             params + [page_size, offset],
         ).fetchall()
         return [_row_to_dict(row) for row in rows], int(total)
+
+
+def library_revision(paths: Optional[AppPaths] = None) -> str:
+    """曲库内容版本；歌曲增删或扫描更新后变化，用于 Web 自动刷新。"""
+    try:
+        with get_conn(paths) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS total, COALESCE(MAX(id), 0) AS max_id, "
+                "COALESCE(MAX(added_at), '') AS last_added FROM tracks"
+            ).fetchone()
+        return f"{int(row['total'] or 0)}-{int(row['max_id'] or 0)}-{row['last_added'] or ''}"
+    except Exception:
+        return "0-0-"
 
 
 def stats(paths: Optional[AppPaths] = None) -> Dict[str, Any]:

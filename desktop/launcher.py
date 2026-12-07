@@ -342,17 +342,35 @@ def close_stale_windows() -> None:
 
 def start_desktop_lyrics_helper() -> None:
     """启动独立置顶歌词窗口进程。"""
+    global _lyrics_process
     try:
         if getattr(sys, "frozen", False):
-            cmd = [sys.executable, "--desktop-lyrics"]
+            # 清掉旧版本遗留的重复歌词进程，保证只有一个窗口。
+            try:
+                subprocess.run(
+                    [
+                        "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "Get-CimInstance Win32_Process -Filter \"Name='ShiyinMusicOrganizer.exe'\" | "
+                        "Where-Object { $_.CommandLine -like '*--desktop-lyrics*' } | "
+                        "Stop-Process -Force -ErrorAction SilentlyContinue",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=0x08000000,
+                    timeout=8,
+                )
+            except Exception:
+                pass
+            cmd = [sys.executable, "--desktop-lyrics", "--parent-pid", str(os.getpid())]
         else:
-            cmd = [sys.executable, str(Path(__file__).resolve()), "--desktop-lyrics"]
+            cmd = [sys.executable, str(Path(__file__).resolve()), "--desktop-lyrics", "--parent-pid", str(os.getpid())]
         subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=0x08000000,
         )
+        _lyrics_process = None
         log("desktop lyrics helper started")
     except Exception:
         log("desktop lyrics helper failed\n" + traceback.format_exc())
@@ -369,6 +387,15 @@ def run() -> int:
         time.sleep(1.0)
     ensure_ffmpeg()
     log(f"launcher start version={APP_VERSION} frozen={getattr(sys, 'frozen', False)}")
+    probe = data_root()
+    try:
+        probe.mkdir(parents=True, exist_ok=True)
+        probe_file = probe / ".write-test"
+        probe_file.write_text("ok", encoding="utf-8")
+        probe_file.unlink(missing_ok=True)
+        log(f"data root writable={probe} localappdata={os.environ.get('LOCALAPPDATA')} morghome={os.environ.get('MORG_HOME')}")
+    except Exception:
+        log("data root check failed\n" + traceback.format_exc())
 
     from waitress import create_server
 
@@ -496,6 +523,21 @@ def run() -> int:
 
     stop_watch.set()
     stop_app_edge(profile)
+    try:
+        subprocess.run(
+            [
+                "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_Process -Filter \"Name='ShiyinMusicOrganizer.exe'\" | "
+                "Where-Object { $_.CommandLine -like '*--desktop-lyrics*' } | "
+                "Stop-Process -Force -ErrorAction SilentlyContinue",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=0x08000000,
+            timeout=8,
+        )
+    except Exception:
+        pass
     final_state = last_window.get("state")
     if final_state:
         save_window_state(final_state)
@@ -526,6 +568,7 @@ def main() -> int:
         return run()
     except Exception:
         detail = traceback.format_exc()
+        detail += f"\n\ndata_root={data_root()}\nLOCALAPPDATA={os.environ.get('LOCALAPPDATA')}\nMORG_HOME={os.environ.get('MORG_HOME')}\ndb_exists={(data_root() / 'library.db').exists()}"
         log(detail)
         message_box("拾音启动失败，详情已写入：\n" + str(data_root() / "logs" / "desktop.log") + "\n\n" + detail[-1200:], error=True)
         return 1

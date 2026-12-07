@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import html
+import json
 import os
+import time
 import shutil
 import subprocess
 import urllib.parse
@@ -223,9 +225,17 @@ def overview():
 def health():
     try:
         total = db.stats(_paths())["total"]
+        revision = db.library_revision(_paths())
     except Exception:
         total = 0
-    return jsonify({"ok": True, "version": __version__, "initialized": _cfg().is_initialized(), "tracks": total})
+        revision = "0-0-"
+    return jsonify({
+        "ok": True,
+        "version": __version__,
+        "initialized": _cfg().is_initialized(),
+        "tracks": total,
+        "library_rev": revision,
+    })
 
 
 ROOT_CANDIDATES = ["/", "/mnt", "/media", "/srv", "/data", "/home", "/opt"]
@@ -552,7 +562,153 @@ def desktop_lyrics_command():
     _DESKTOP_LYRICS["command"] = action
     _DESKTOP_LYRICS["seq"] = int(_DESKTOP_LYRICS.get("seq") or 0) + 1
     return jsonify({"ok": True, "seq": _DESKTOP_LYRICS["seq"]})
-    return jsonify({"ok": True})
+
+
+@bp.get("/source/catalog")
+def source_catalog():
+    from .. import sources
+
+    sources.warmup()
+    return jsonify({"ok": True, "available": sources.available(), "sources": sources.sources_payload(), "error": sources.MUSICDL_IMPORT_ERROR})
+
+
+@bp.get("/source/search")
+def source_search():
+    from .. import sources
+
+    keyword = (request.args.get("q") or "").strip()
+    raw = (request.args.get("sources") or "").strip()
+    selected = [item for item in raw.split(",") if item in sources.SUPPORTED_SOURCES]
+    if not selected:
+        selected = [item for item in sources.SOURCE_ORDER if sources.SUPPORTED_SOURCES[item]["default"]]
+    if not keyword:
+        raise ApiError("请输入搜索关键词")
+
+    @stream_with_context
+    def generate():
+        yield "retry: 10000\n\n"
+        for message in sources.search_stream(keyword, selected):
+            yield message
+
+    return Response(
+        generate(),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@bp.post("/source/download")
+def source_download():
+    from .. import sources
+
+    body = _body()
+    token = str(body.get("token") or "").strip()
+    if not token:
+        raise ApiError("缺少曲目 token")
+    download_id = sources.start_download(token, str(_cfg().music_dir or ""), _paths(), _cfg())
+    return jsonify({"ok": True, "download_id": download_id})
+
+
+@bp.get("/source/download/<download_id>/progress")
+def source_download_progress(download_id: str):
+    from .. import sources
+
+    @stream_with_context
+    def generate():
+        yield "retry: 10000\n\n"
+        while True:
+            record = sources.get_download(download_id)
+            if not record:
+                yield 'event: error\ndata: {"message":"unknown download"}\n\n'
+                return
+            yield "event: progress\ndata: " + json.dumps(record, ensure_ascii=False) + "\n\n"
+            if record.get("status") in ("done", "error"):
+                return
+            time.sleep(0.3)
+
+    return Response(
+        generate(),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@bp.get("/source/stream/<token>")
+def source_stream(token: str):
+    import requests
+    from .. import sources
+
+    entry = sources.REGISTRY.get(token)
+    if not entry:
+        return Response(status=404)
+    song = entry["song_info"]
+    url = getattr(song, "download_url", None)
+    if not isinstance(url, str) or not url.startswith("http"):
+        return Response(status=404)
+    headers = dict(entry["headers"])
+    range_header = request.headers.get("Range")
+    if range_header:
+        headers["Range"] = range_header
+    try:
+        upstream = requests.get(url, headers=headers, cookies=entry["cookies"], stream=True, timeout=(10, 30), verify=False)
+    except Exception:
+        return Response(status=502)
+    ext = (str(getattr(song, "ext", "") or "mp3")).lower().lstrip(".")
+    response_headers = {
+        "Content-Type": sources.RESULT_EXT_TO_MIME.get(ext, "application/octet-stream"),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-cache",
+    }
+    for name in ("Content-Length", "Content-Range"):
+        if name in upstream.headers:
+            response_headers[name] = upstream.headers[name]
+
+    def generate():
+        try:
+            for chunk in upstream.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    return Response(generate(), status=upstream.status_code, headers=response_headers)
+
+
+@bp.get("/source/cover/<token>")
+def source_cover(token: str):
+    import requests
+    from .. import sources
+
+    entry = sources.REGISTRY.get(token)
+    if not entry:
+        return Response(status=404)
+    url = getattr(entry["song_info"], "cover_url", None)
+    if not isinstance(url, str) or not url.startswith("http"):
+        return Response(status=404)
+    try:
+        upstream = requests.get(
+            url,
+            headers={"User-Agent": entry["headers"].get("User-Agent", "Mozilla/5.0")},
+            timeout=(10, 20),
+            verify=False,
+        )
+        return Response(
+            upstream.content,
+            status=upstream.status_code,
+            headers={"Content-Type": upstream.headers.get("Content-Type", "image/jpeg"), "Cache-Control": "public, max-age=86400"},
+        )
+    except Exception:
+        return Response(status=502)
+
+
+@bp.get("/source/lyric/<token>")
+def source_lyric(token: str):
+    from .. import sources
+
+    entry = sources.REGISTRY.get(token)
+    if not entry:
+        return jsonify({"ok": False, "lyric": ""})
+    return jsonify({"ok": True, "lyric": getattr(entry["song_info"], "lyric", "") or ""})
 
 
 @bp.get("/tracks/<int:track_id>")
