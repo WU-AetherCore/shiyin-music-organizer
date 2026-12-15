@@ -1133,6 +1133,13 @@ function sourceSearch() {
   sourceStopPreview();
   renderSourceResults();
   const selected = [...s.selected];
+  if (selected.length === 1 && selected[0] === 'QQMusicClient') {
+    // QQ 搜索接口会按 IP 返回 2001 风控，自动带上酷我备用源，避免整页无结果。
+    selected.push('KuwoMusicClient');
+    s.selected.add('KuwoMusicClient');
+    saveSourcePrefs();
+    renderSourceChips();
+  }
   if (!selected.length) { s.loading = false; s.error = '请至少选择一个音源'; renderSourceResults(); return; }
   const es = new EventSource(`/api/source/search?q=${encodeURIComponent(q)}&sources=${encodeURIComponent(selected.join(','))}`);
   s.searchES = es;
