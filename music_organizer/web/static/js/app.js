@@ -2881,9 +2881,10 @@ function renderSettings() {
           ${settingRow('访问密码', hasPassword ? '已开启密码保护' : '当前未设置密码，同网段设备可直接打开', `<span class="badge ${hasPassword ? 'badge-ok' : 'badge-warn'}">${hasPassword ? '已启用' : '未启用'}</span>`)}
           <div class="setting-input-row" style="margin-top:10px"><input class="input" id="newPassword" type="password" placeholder="设置新密码（至少 4 位）" autocomplete="new-password"><button class="btn btn-soft btn-sm" data-action="save-password">保存</button></div>
           ${hasPassword ? '<label class="checkline" style="margin-top:10px"><input type="checkbox" id="clearPassword">关闭密码保护</label>' : ''}
+          ${settingRow('本设备免密码登录天数', '仅当前浏览器/设备生效；新设备第一次打开仍需密码。0 = 每次刷新都要密码', `<div class="setting-input-row"><input class="input input-wide" id="rememberDays" type="number" min="0" max="365" value="${Number(s.device_remember_days || 0)}"><button class="btn btn-soft btn-sm" data-action="save-remember-days">保存天数</button></div>`)}
           ${settingRow('服务端口', '修改后需要重启 Web 服务', `<input class="input input-wide" type="number" min="1" max="65535" data-setting="web.port" value="${cfg.web.port}">`)}
           <div class="setting-row"><div class="info"><div class="setting-name">访问地址</div><div class="setting-desc">手机 / 平板与树莓派在同一局域网即可</div></div><div class="setting-control"><code class="mono" style="font-size:11px">http://${esc(location.hostname)}:${cfg.web.port}</code></div></div>
-          <p class="settings-note">${hasPassword ? '密码保护已开启，每次刷新或重新进入都需要输入密码。' : '当前无密码，仅建议在可信局域网内使用；如需外网访问请配置 HTTPS 反向代理。'}</p>`)}
+          <p class="settings-note">${hasPassword ? `密码保护已开启；${Number(s.device_remember_days || 0) > 0 ? `本设备 ${Number(s.device_remember_days || 0)} 天内免密码登录` : '本设备每次刷新或重新进入都需要输入密码'}。` : '当前无密码，仅建议在可信局域网内使用；如需外网访问请配置 HTTPS 反向代理。'}</p>`)}
 
         ${settingsCard('play', 'Navidrome 联动', '修复完成后让音乐服务器重新扫描', `
           ${settingRow('启用联动', '通过 Subsonic API 通知 Navidrome', `<label class="toggle"><input type="checkbox" data-setting="navidrome.enabled" ${cfg.navidrome.enabled ? 'checked' : ''}><span></span></label>`)}
@@ -5057,6 +5058,22 @@ async function handleAction(action, el, event) {
       renderSettings();
       toast('已还原未保存的修改', 'ok', 1600);
       break;
+    case 'save-remember-days': {
+      const input = $('#rememberDays');
+      const days = Number(input ? input.value : 0);
+      if (!Number.isInteger(days) || days < 0 || days > 365) {
+        toast('免密码天数必须是 0-365 的整数', 'err');
+        return;
+      }
+      try {
+        await api('/api/settings', { method: 'PUT', body: { web: { remember_days: days } } });
+        state.settings = null;
+        await loadSettings();
+        renderSettings();
+        toast(days > 0 ? `已设置 ${days} 天内免密码登录` : '已关闭免密码登录，每次刷新都需要密码');
+      } catch (err) { toast(err.message, 'err'); }
+      break;
+    }
     case 'save-password': {
       const input = $('#newPassword');
       const password = input ? input.value.trim() : '';

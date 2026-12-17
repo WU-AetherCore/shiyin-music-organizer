@@ -9,7 +9,7 @@ import time
 import shutil
 import subprocess
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -18,6 +18,7 @@ from flask import Blueprint, Response, current_app, jsonify, request, send_file,
 from .. import __version__, audio, db, duplicates as duplicate_service, jobs
 from ..automation import Automation
 from ..config import Config, hash_password
+from .device_auth import get_device_remember_days, set_device_remember_cookie
 from ..logging_setup import get_logger, tail_log
 from ..matcher import build_query
 from ..paths import AppPaths
@@ -1306,6 +1307,7 @@ def get_settings():
             "paths": cfg.paths.to_dict(),
             "providers": provider_catalog(),
             "has_password": cfg.has_web_password,
+            "device_remember_days": get_device_remember_days(),
             "has_jellyfin_key": bool(cfg.get("jellyfin.api_key")),
             "music_dir": cfg.music_dir_str,
         }
@@ -1337,15 +1339,34 @@ def put_settings():
             raise ApiError("端口必须是 1-65535 的整数")
     if web_patch.get("host"):
         cfg.set("web.host", str(web_patch["host"]))
+    if web_patch.get("remember_days") is not None:
+        try:
+            days = int(web_patch["remember_days"])
+            if not 0 <= days <= 365:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ApiError("免密码登录天数必须是 0-365 的整数")
+        # 免密码天数保存在当前设备的签名 Cookie 中，不写入全局配置，新设备仍需密码。
+        set_device_remember_cookie(days)
+        current_app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=max(1, days))
+        if session.get("auth") is True:
+            session["auth_at"] = time.time()
+            session["remember_days"] = days
+            session.permanent = days > 0
+            session["page_seen"] = days > 0
 
     if "new_password" in data:
         password = str(data.get("new_password") or "")
         if len(password) < 4:
             raise ApiError("密码至少 4 位")
         cfg.set("web.password_hash", hash_password(password))
-        # 当前会话已经通过验证（或原本无密码），避免设置后立刻被踢下线
-        session.permanent = True
+        # 当前会话已经通过验证，避免设置后立刻被踢下线；免登录天数仍按设置执行。
+        days = get_device_remember_days()
         session["auth"] = True
+        session["auth_at"] = time.time()
+        session["remember_days"] = days
+        session.permanent = days > 0
+        session["page_seen"] = days > 0
     if data.get("clear_password"):
         cfg.set("web.password_hash", "")
 
@@ -1371,7 +1392,7 @@ def put_settings():
     cfg.update(clean, save=True)
     errors = cfg.validate()
     db.log_activity("更新设置", "ok" if not errors else "warn", "；".join(errors)[:300], source="web", paths=_paths())
-    return jsonify({"ok": True, "config": cfg.as_dict(), "errors": errors})
+    return jsonify({"ok": True, "config": cfg.as_dict(), "device_remember_days": get_device_remember_days(), "errors": errors})
 
 
 @bp.post("/providers/test")

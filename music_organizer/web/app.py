@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Optional
 
-from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import HTTPException
 
 from .. import __version__, db, jobs
@@ -17,6 +19,12 @@ from ..logging_setup import get_logger, setup_logging
 from ..paths import AppPaths, get_paths
 from .api import bp as api_bp
 from .api import media as media_bp
+from .device_auth import (
+    REMEMBER_COOKIE,
+    encode_device_remember_days,
+    get_device_remember_days,
+    get_pending_device_days,
+)
 from .files_api import bp as files_bp
 
 log = get_logger("app")
@@ -94,8 +102,17 @@ def create_app(
         if request.endpoint in PUBLIC_ENDPOINTS:
             return None
         if session.get("auth") is True:
-            # 每次刷新/重新进入主页都要求重新输入密码；当前页面内的 API 调用仍有效。
-            if request.method == "GET" and request.path == "/":
+            days = get_device_remember_days()
+            if days > 0:
+                auth_at = float(session.get("auth_at") or 0)
+                if auth_at and time.time() - auth_at > days * 86400:
+                    session.clear()
+                    return redirect(url_for("login", next=request.full_path if request.query_string else ""))
+                if not auth_at:
+                    session["auth_at"] = time.time()
+                return None
+            # 免密码天数为 0 时，每次刷新/重新进入主页都要求重新输入密码。
+            if session.get("auth") is True and request.method == "GET" and request.path == "/":
                 if session.get("page_seen") is True:
                     session.clear()
                     next_path = request.full_path if request.query_string else ""
@@ -109,6 +126,19 @@ def create_app(
 
     @app.after_request
     def security_headers(response):
+        pending_days = get_pending_device_days()
+        if pending_days is not None:
+            if pending_days > 0:
+                response.set_cookie(
+                    REMEMBER_COOKIE,
+                    encode_device_remember_days(pending_days),
+                    max_age=pending_days * 24 * 3600,
+                    httponly=True,
+                    samesite="Lax",
+                    path="/",
+                )
+            else:
+                response.delete_cookie(REMEMBER_COOKIE, path="/")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -137,9 +167,17 @@ def create_app(
         if request.method == "POST":
             password = request.form.get("password", "")
             if verify_password(password, cfg.get("web.password_hash")):
-                session.permanent = False
+                days = get_device_remember_days()
+                app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=max(1, days))
                 session["auth"] = True
-                session["page_seen"] = False
+                session["auth_at"] = time.time()
+                session["remember_days"] = days
+                if days > 0:
+                    session.permanent = True
+                    session["page_seen"] = True
+                else:
+                    session.permanent = False
+                    session["page_seen"] = False
                 target = request.args.get("next") or url_for("index")
                 if not target.startswith("/") or target.startswith("//"):
                     target = url_for("index")

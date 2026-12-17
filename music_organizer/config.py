@@ -60,6 +60,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "port": 8090,
         "password_hash": "",
         "secret": "",
+        "remember_days": 0,
         "page_size": 60,
     },
     "repair": {
