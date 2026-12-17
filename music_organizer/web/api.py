@@ -1202,6 +1202,89 @@ def trash_duplicates():
     return jsonify({"ok": True, "moved": moved, "errors": errors, "trash_dir": str(_paths().trash_dir / stamp)})
 
 
+def _trash_items(limit: int = 200) -> List[Dict[str, Any]]:
+    root = _paths().trash_dir
+    if not root.is_dir():
+        return []
+    items: List[Dict[str, Any]] = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if len(rel.parts) < 2:
+            continue
+        stamp = rel.parts[0]
+        original = Path(*rel.parts[1:])
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        items.append({
+            "id": rel.as_posix(),
+            "stamp": stamp,
+            "name": original.name,
+            "original_path": original.as_posix(),
+            "size": stat.st_size,
+            "mtime": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+            "is_audio": original.suffix.lower() in {".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".opus", ".wav", ".aiff", ".aif", ".ape", ".wv"},
+        })
+    items.sort(key=lambda item: item["mtime"], reverse=True)
+    return items[:limit]
+
+
+@bp.get("/trash")
+def list_trash():
+    items = _trash_items()
+    total_size = sum(int(item["size"]) for item in items)
+    return jsonify({"ok": True, "items": items, "count": len(items), "size": total_size, "trash_dir": str(_paths().trash_dir)})
+
+
+@bp.post("/trash/restore")
+def restore_trash():
+    body = _body()
+    ids = body.get("items") if isinstance(body.get("items"), list) else []
+    if not ids:
+        raise ApiError("请选择要恢复的文件")
+    root = _paths().trash_dir.resolve()
+    music_dir = _cfg().music_dir
+    if not music_dir:
+        raise ApiError("尚未设置音乐目录")
+    music_dir = Path(music_dir)
+    restored: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+    for raw in ids[:200]:
+        item_id = str(raw)
+        source = (root / item_id).resolve()
+        try:
+            relative = source.relative_to(root)
+        except ValueError:
+            errors.append({"id": item_id, "error": "回收站路径不合法"})
+            continue
+        if len(relative.parts) < 2 or not source.is_file():
+            errors.append({"id": item_id, "error": "文件不存在"})
+            continue
+        original = Path(*relative.parts[1:])
+        target = music_dir / original
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            counter = 1
+            while target.exists():
+                target = target.with_name(f"{target.stem} (恢复{'' if counter == 1 else counter}){target.suffix}")
+                counter += 1
+        try:
+            shutil.move(str(source), str(target))
+            restored.append({"id": item_id, "path": str(target)})
+        except OSError as exc:
+            errors.append({"id": item_id, "error": str(exc)})
+    if restored:
+        try:
+            jobs.start_scan(_cfg(), _paths())
+        except Exception:
+            pass
+        db.log_activity("从回收站恢复", "ok", f"恢复了 {len(restored)} 个文件", source="web", paths=_paths())
+    return jsonify({"ok": True, "restored": restored, "errors": errors})
+
+
 @bp.get("/activity")
 def activity():
     limit = int(request.args.get("limit", 40) or 40)

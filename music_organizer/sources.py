@@ -74,10 +74,13 @@ SUPPORTED_SOURCES = {
         "label": "歌曲客", "short": "GeqK", "default": False,
         "headers": {"User-Agent": UA, "Referer": "https://www.kuwo.cn/"},
     },
+    "KugouMusicClient": {"label": "酷狗音乐", "short": "Kugou", "default": False},
+    "QianqianMusicClient": {"label": "千千音乐", "short": "Qianqian", "default": False},
+    "SodaMusicClient": {"label": "汽水音乐", "short": "Soda", "default": False},
 }
 SOURCE_ORDER = list(SUPPORTED_SOURCES)
 SEARCH_SIZE_PER_SOURCE = 8
-PER_SOURCE_TIMEOUT = 35
+PER_SOURCE_TIMEOUT = 20
 RESULT_EXT_TO_MIME = {
     "mp3": "audio/mpeg", "flac": "audio/flac", "wav": "audio/wav",
     "m4a": "audio/mp4", "aac": "audio/aac", "ape": "audio/x-ape", "ogg": "audio/ogg",
@@ -418,6 +421,42 @@ def _unique_path(directory: Path, stem: str, ext: str) -> Path:
     return candidate
 
 
+def _attach_source_media(filename: Path, song, entry: dict) -> None:
+    """下载完成后，把音源自带的歌词和封面写入歌曲。"""
+    from . import audio
+
+    lyric = str(getattr(song, "lyric", "") or "").strip()
+    if lyric.lower() in {"null", "none"}:
+        lyric = ""
+    cover_payload = None
+    cover_url = str(getattr(song, "cover_url", "") or "").strip()
+    if cover_url.startswith("http"):
+        try:
+            headers = dict(entry.get("headers") or {})
+            headers.setdefault("User-Agent", UA)
+            response = requests.get(cover_url, headers=headers, timeout=(5, 12), verify=False)
+            response.raise_for_status()
+            prepared = audio.prepare_cover(response.content, min_size=100, max_size=1280, quality=90)
+            cover_payload = (prepared["data"], prepared["mime"])
+        except Exception:
+            cover_payload = None
+    if lyric or cover_payload:
+        try:
+            audio.update_media(filename, lyrics=lyric or None, cover=cover_payload)
+        except Exception:
+            pass
+    if lyric:
+        try:
+            audio.write_lrc_sidecar(filename, lyric)
+        except Exception:
+            pass
+    if cover_payload:
+        try:
+            audio.write_cover_sidecar(filename, cover_payload[0])
+        except Exception:
+            pass
+
+
 def run_download(download_id: str, token: str, music_dir: str, paths, config) -> None:
     entry = REGISTRY.get(token)
     if not entry:
@@ -458,6 +497,10 @@ def run_download(download_id: str, token: str, music_dir: str, paths, config) ->
                         _set_download(download_id, downloaded=done, total=total, speed=(done - last_bytes) / (now - last))
                         last, last_bytes = now, done
             os.replace(temp, filename)
+            try:
+                _attach_source_media(filename, song, entry)
+            except Exception:
+                pass
             _set_download(download_id, status="done", downloaded=done, total=total or done, speed=0, name=filename.name, path=str(filename), directory=str(directory))
             # 下载完成后自动扫描入库，不阻塞下载线程返回。
             try:

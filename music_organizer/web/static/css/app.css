@@ -1710,3 +1710,17 @@ body.desktop-shell .desktop-close { display: grid; place-items: center; }
 .source-notice span { display: block; font-size: 11px; line-height: 1.6; color: #b9a98e; }
 .source-edit-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); margin: 12px 0; }
 .source-edit-hint { padding: 10px 12px; border-radius: 9px; background: rgba(255,255,255,.035); color: var(--dim); font-size: 11px; line-height: 1.6; }
+
+/* ===== 回收站 ===== */
+.trash-entry { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.trash-entry b { font-size: 13px; }
+.trash-entry p { margin: 4px 0 0; color: var(--dim); font-size: 11px; }
+.trash-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.trash-list { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; }
+.trash-row { display: grid; grid-template-columns: 20px minmax(0,1fr) 80px 128px; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.02); cursor: pointer; }
+.trash-row:hover { background: rgba(255,255,255,.045); }
+.trash-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.trash-main b { font-size: 12px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trash-main small { color: var(--dim); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trash-size,.trash-time { color: var(--dim); font-size: 10px; white-space: nowrap; }
+@media (max-width: 700px) { .trash-row { grid-template-columns: 20px minmax(0,1fr) 70px; } .trash-time { display:none; } }

@@ -1002,7 +1002,7 @@ function renderSourceResults() {
   const status = $('#sourceSearchStatus');
   if (status) {
     status.textContent = s.loading
-      ? '正在搜索并解析在线音源…'
+      ? (s.items.length ? `已找到 ${rows.length} 条，仍在补充其他音源…` : '正在搜索并解析在线音源…')
       : (s.items.length ? `共 ${rows.length} 条结果${s.onlyLossless ? '（仅无损）' : ''}` : '');
   }
   if (!s.items.length) {
@@ -1133,7 +1133,8 @@ function sourceSearch() {
   sourceStopPreview();
   renderSourceResults();
   const selected = [...s.selected];
-  if (selected.length === 1 && selected[0] === 'QQMusicClient') {
+  const fastSources = ['KuwoMusicClient', 'MiguMusicClient', 'TwoT58MusicClient'];
+  if (selected.includes('QQMusicClient') && !selected.some((id) => fastSources.includes(id))) {
     // QQ 搜索接口会按 IP 返回 2001 风控，自动带上酷我备用源，避免整页无结果。
     selected.push('KuwoMusicClient');
     s.selected.add('KuwoMusicClient');
@@ -2943,6 +2944,15 @@ function renderSettings() {
             <div>数据库：<code>${esc(s.paths.database)}</code></div>
             <div>命令行：<code>morg --help</code> · Web 与 CLI 共用同一份曲库</div>
           </div>`, true)}
+
+        ${settingsCard('list', '回收站', '删除的歌曲与文件会先保留在这里，可以查看并恢复', `
+          <div class="trash-entry">
+            <div>
+              <b>最近删除的文件</b>
+              <p>和电脑回收站一样，支持按文件恢复；恢复后会重新扫描入库。</p>
+            </div>
+            <button class="btn btn-primary" data-action="open-trash">打开回收站</button>
+          </div>`, true)}
       </div>
 
       <div class="settings-save-bar">
@@ -2953,6 +2963,50 @@ function renderSettings() {
       </div>
     </div>`;
   if (state.overview && state.overview.initialized) loadLrcStats();
+}
+
+async function openTrash() {
+  let data;
+  try {
+    data = await api('/api/trash');
+  } catch (err) {
+    toast(err.message, 'err');
+    return;
+  }
+  const items = data.items || [];
+  const rows = items.map((item) => `
+    <label class="trash-row">
+      <input type="checkbox" data-trash-id="${esc(item.id)}">
+      <span class="trash-main"><b>${esc(item.name)}</b><small>${esc(item.original_path)}</small></span>
+      <span class="trash-size">${fmtSize(item.size)}</span>
+      <span class="trash-time">${esc((item.mtime || '').replace('T', ' ').slice(0, 16))}</span>
+    </label>`).join('');
+  openModal(`
+    <div class="modal-head"><div><div class="modal-title">回收站</div><div class="modal-sub">共 ${data.count || 0} 个文件 · ${fmtSize(data.size || 0)}</div></div><button class="icon-btn modal-close" data-action="close-modal">${ICONS.close}</button></div>
+    <div class="modal-body">
+      <div class="trash-toolbar"><span class="modal-note">删除的歌曲先放到这里；选择后可以恢复，恢复后会自动重新扫描入库。</span><span class="spacer"></span><button class="btn btn-ghost btn-sm" data-action="trash-restore-all">全部恢复</button></div>
+      <div class="trash-list">${rows || '<div class="empty-note">回收站是空的</div>'}</div>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">关闭</button><button class="btn btn-primary" data-action="trash-restore">恢复选中</button></div>`);
+}
+
+async function restoreTrash(ids) {
+  if (!ids.length) { toast('请先选择要恢复的文件', 'err'); return; }
+  try {
+    const result = await api('/api/trash/restore', { method: 'POST', body: { items: ids } });
+    if (result.errors && result.errors.length) {
+      toast(`恢复了 ${result.restored.length} 个，失败 ${result.errors.length} 个`, 'err');
+    } else {
+      toast(`已恢复 ${result.restored.length} 个文件`);
+    }
+    closeModal();
+    state.settings = null;
+    await loadSettings();
+    renderSettings();
+    loadOverview().catch(() => {});
+  } catch (err) {
+    toast(err.message, 'err');
+  }
 }
 
 async function loadSettings() {
@@ -4979,6 +5033,19 @@ async function handleAction(action, el, event) {
     case 'auto-fix-now': {
       const auto = state.overview.automation || {};
       await startBatch('missing_any', auto.targets || ['lyrics', 'cover'], { limit: auto.max_fix_per_run || 40 });
+      break;
+    }
+    case 'open-trash':
+      await openTrash();
+      break;
+    case 'trash-restore': {
+      const ids = $$('#modalRoot input[data-trash-id]:checked').map((input) => input.dataset.trashId).filter(Boolean);
+      await restoreTrash(ids);
+      break;
+    }
+    case 'trash-restore-all': {
+      const ids = $$('#modalRoot input[data-trash-id]').map((input) => input.dataset.trashId).filter(Boolean);
+      await restoreTrash(ids);
       break;
     }
     case 'save-settings':
