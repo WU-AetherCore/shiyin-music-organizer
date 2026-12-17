@@ -2883,7 +2883,7 @@ function renderSettings() {
           ${hasPassword ? '<label class="checkline" style="margin-top:10px"><input type="checkbox" id="clearPassword">关闭密码保护</label>' : ''}
           ${settingRow('服务端口', '修改后需要重启 Web 服务', `<input class="input input-wide" type="number" min="1" max="65535" data-setting="web.port" value="${cfg.web.port}">`)}
           <div class="setting-row"><div class="info"><div class="setting-name">访问地址</div><div class="setting-desc">手机 / 平板与树莓派在同一局域网即可</div></div><div class="setting-control"><code class="mono" style="font-size:11px">http://${esc(location.hostname)}:${cfg.web.port}</code></div></div>
-          <p class="settings-note">${hasPassword ? '密码保护已开启，登录状态保持 7 天。' : '当前无密码，仅建议在可信局域网内使用；如需外网访问请配置 HTTPS 反向代理。'}</p>`)}
+          <p class="settings-note">${hasPassword ? '密码保护已开启，每次刷新或重新进入都需要输入密码。' : '当前无密码，仅建议在可信局域网内使用；如需外网访问请配置 HTTPS 反向代理。'}</p>`)}
 
         ${settingsCard('play', 'Navidrome 联动', '修复完成后让音乐服务器重新扫描', `
           ${settingRow('启用联动', '通过 Subsonic API 通知 Navidrome', `<label class="toggle"><input type="checkbox" data-setting="navidrome.enabled" ${cfg.navidrome.enabled ? 'checked' : ''}><span></span></label>`)}

@@ -21,7 +21,7 @@ from .files_api import bp as files_bp
 
 log = get_logger("app")
 
-PUBLIC_ENDPOINTS = {"login", "static", "health", "manifest", "favicon"}
+PUBLIC_ENDPOINTS = {"login", "static", "health", "api.health", "manifest", "favicon"}
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -64,7 +64,6 @@ def create_app(
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_NAME="morg_session",
-        PERMANENT_SESSION_LIFETIME=7 * 24 * 3600,
         TEMPLATES_AUTO_RELOAD=debug,
         JSON_AS_ASCII=True,
     )
@@ -95,10 +94,18 @@ def create_app(
         if request.endpoint in PUBLIC_ENDPOINTS:
             return None
         if session.get("auth") is True:
+            # 每次刷新/重新进入主页都要求重新输入密码；当前页面内的 API 调用仍有效。
+            if request.method == "GET" and request.path == "/":
+                if session.get("page_seen") is True:
+                    session.clear()
+                    next_path = request.full_path if request.query_string else ""
+                    return redirect(url_for("login", next=next_path))
+                session["page_seen"] = True
             return None
         if request.path.startswith(("/api/", "/media/")):
             return jsonify({"ok": False, "error": "未登录", "login_required": True}), 401
-        return redirect(url_for("login", next=request.full_path if request.path != "/" else ""))
+        next_path = request.full_path if request.query_string else (request.full_path if request.path != "/" else "")
+        return redirect(url_for("login", next=next_path))
 
     @app.after_request
     def security_headers(response):
@@ -130,8 +137,9 @@ def create_app(
         if request.method == "POST":
             password = request.form.get("password", "")
             if verify_password(password, cfg.get("web.password_hash")):
-                session.permanent = True
+                session.permanent = False
                 session["auth"] = True
+                session["page_seen"] = False
                 target = request.args.get("next") or url_for("index")
                 if not target.startswith("/") or target.startswith("//"):
                     target = url_for("index")
