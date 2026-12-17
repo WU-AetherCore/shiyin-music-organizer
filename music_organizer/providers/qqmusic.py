@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 from typing import Any, Dict, List
 
 from ..textutil import clean_lyrics_text, clean_spaces, core_title, count_timestamps, similarity
@@ -32,24 +33,44 @@ class _QQBase:
     label = "QQ 音乐"
 
     def _search_songs(self, query: TrackQuery, limit: int) -> List[Dict[str, Any]]:
-        params = {
-            "w": query.search_text,
-            "g_tk": "5381",
-            "loginUin": "0",
-            "hostUin": "0",
-            "format": "json",
-            "inCharset": "utf8",
-            "outCharset": "utf-8",
-            "notice": "0",
-            "platform": "yqq",
-            "needNewCode": "0",
-            "p": "1",
-            "n": str(max(25, limit)),
+        payload = {
+            "comm": {
+                "ct": 11, "cv": 4747474, "platform": "yqq.json", "uin": "0",
+                "g_tk": 5381, "g_tk_new_20200303": 5381, "format": "json",
+                "inCharset": "utf-8", "outCharset": "utf-8", "notice": 0, "need_new_code": 1,
+            },
+            "music.search.SearchCgiService": {
+                "module": "music.search.SearchCgiService",
+                "method": "DoSearchForQQMusicDesktop",
+                "param": {
+                    "search_type": 0,
+                    "query": query.search_text,
+                    "page_num": 1,
+                    "num_per_page": max(20, min(50, limit)),
+                },
+            },
         }
-        payload = self.client.get_json(_SEARCH_URL, headers=_HEADERS, params=params)
-        data = payload.get("data") or {}
-        song = data.get("song") or (data.get("body") or {}).get("song") or {}
-        return [item for item in (song.get("list") or []) if item.get("songmid")]
+        headers = dict(_HEADERS)
+        headers["Content-Type"] = "application/json;charset=UTF-8"
+        raw = self.client.post(
+            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            headers=headers,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        )
+        data = json.loads(raw.decode("utf-8", "ignore"))
+        section = data.get("music.search.SearchCgiService") or {}
+        songs = ((section.get("data") or {}).get("body") or {}).get("song", {}).get("list") or []
+        result: List[Dict[str, Any]] = []
+        for item in songs:
+            album = item.get("album") or {}
+            item["songmid"] = item.get("mid") or item.get("songmid")
+            item["songname"] = item.get("title") or item.get("songname")
+            item["albummid"] = album.get("mid") or item.get("albummid")
+            item["albumname"] = album.get("name") or item.get("albumname")
+            item["interval"] = item.get("interval") or item.get("duration")
+            if item.get("songmid"):
+                result.append(item)
+        return result
 
     @staticmethod
     def _title_match(query: TrackQuery, title: str) -> bool:

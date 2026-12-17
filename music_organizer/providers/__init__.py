@@ -17,6 +17,7 @@ from ..textutil import core_title, normalize_key, similarity
 from .base import CoverHit, CoverProvider, LyricsHit, LyricsProvider, ProviderError, TrackQuery
 from .http import HttpClient
 from .itunes import ITunesCoverProvider
+from .kugou import KugouCoverProvider, KugouLyricsProvider
 from .lrclib import LRCLibProvider
 from .netease import NetEaseCoverProvider, NetEaseLyricsProvider
 from .qqmusic import QQMusicCoverProvider, QQMusicLyricsProvider
@@ -25,14 +26,14 @@ LYRICS_PROVIDERS = {
     "netease": NetEaseLyricsProvider,
     "qqmusic": QQMusicLyricsProvider,
     "lrclib": LRCLibProvider,
-    # iTunes 不提供歌词
+    "kugou": KugouLyricsProvider,
 }
 
 COVER_PROVIDERS = {
     "netease": NetEaseCoverProvider,
     "qqmusic": QQMusicCoverProvider,
     "itunes": ITunesCoverProvider,
-    # LRCLIB 不提供封面
+    "kugou": KugouCoverProvider,
 }
 
 PROVIDER_LABELS = {
@@ -40,6 +41,7 @@ PROVIDER_LABELS = {
     "qqmusic": "QQ 音乐",
     "lrclib": "LRCLIB",
     "itunes": "iTunes",
+    "kugou": "酷狗音乐",
 }
 
 PROVIDER_HOMEPAGES = {
@@ -47,6 +49,7 @@ PROVIDER_HOMEPAGES = {
     "qqmusic": "https://y.qq.com",
     "lrclib": "https://lrclib.net",
     "itunes": "https://music.apple.com",
+    "kugou": "https://www.kugou.com",
 }
 
 _ALLOWED_IMAGE_HOSTS = (
@@ -432,7 +435,7 @@ def _guess_mime(data: bytes) -> str:
 
 def provider_catalog() -> List[Dict[str, Any]]:
     items = []
-    for name in ("netease", "qqmusic", "lrclib", "itunes"):
+    for name in ("netease", "qqmusic", "lrclib", "itunes", "kugou"):
         items.append(
             {
                 "name": name,
@@ -458,7 +461,7 @@ def provider_self_test(config: Config) -> List[Dict[str, Any]]:
     )
     kwargs = _provider_kwargs(config)
     report: List[Dict[str, Any]] = []
-    for name, cls in (("netease", NetEaseLyricsProvider), ("qqmusic", QQMusicLyricsProvider), ("lrclib", LRCLibProvider)):
+    for name, cls in (("netease", NetEaseLyricsProvider), ("qqmusic", QQMusicLyricsProvider), ("lrclib", LRCLibProvider), ("kugou", KugouLyricsProvider)):
         started = time.time()
         try:
             hits = cls(**kwargs).search(query, limit=5)

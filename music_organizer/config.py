@@ -32,7 +32,7 @@ AUDIO_EXTENSIONS = [
     ".wv",
 ]
 
-PROVIDER_NAMES = ["netease", "qqmusic", "lrclib", "itunes"]
+PROVIDER_NAMES = ["netease", "qqmusic", "lrclib", "itunes", "kugou"]
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "schema": 1,
@@ -80,8 +80,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "max_backups": 300,
     },
     "providers": {
-        "lyrics": ["netease", "qqmusic", "lrclib"],
-        "cover": ["netease", "qqmusic", "itunes"],
+        "lyrics": ["netease", "qqmusic", "lrclib", "kugou"],
+        "cover": ["netease", "qqmusic", "itunes", "kugou"],
         "timeout": 12,
         "retries": 1,
         "proxy": "",
@@ -230,6 +230,15 @@ class Config:
             except (OSError, json.JSONDecodeError) as exc:
                 raise ConfigError(f"读取配置失败：{exc}") from exc
         cfg = cls(data, paths)
+        try:
+            lyrics = cfg.get("providers.lyrics")
+            cover = cfg.get("providers.cover")
+            if isinstance(lyrics, list) and lyrics == ["netease", "qqmusic", "lrclib"]:
+                cfg.data["providers"]["lyrics"] = lyrics + ["kugou"]
+            if isinstance(cover, list) and cover == ["netease", "qqmusic", "itunes"]:
+                cfg.data["providers"]["cover"] = cover + ["kugou"]
+        except Exception:
+            pass
         if create and not paths.config_file.exists():
             cfg.save()
         return cfg
