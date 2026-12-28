@@ -80,7 +80,7 @@ SUPPORTED_SOURCES = {
 }
 SOURCE_ORDER = list(SUPPORTED_SOURCES)
 SEARCH_SIZE_PER_SOURCE = 8
-PER_SOURCE_TIMEOUT = 20
+PER_SOURCE_TIMEOUT = 15
 RESULT_EXT_TO_MIME = {
     "mp3": "audio/mpeg", "flac": "audio/flac", "wav": "audio/wav",
     "m4a": "audio/mp4", "aac": "audio/aac", "ape": "audio/x-ape", "ogg": "audio/ogg",
@@ -229,7 +229,7 @@ def _safe_name(name: str) -> str:
     return value[:120] or "track"
 
 
-def _track_payload(song_info, token: str) -> Dict[str, Any]:
+def _track_payload(song_info, token: str, local_tracks: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     def text(value):
         return "" if value is None else str(value)
 
@@ -245,7 +245,8 @@ def _track_payload(song_info, token: str) -> Dict[str, Any]:
     ext = text(getattr(song_info, "ext", "")).lower().lstrip(".")
     size = text(getattr(song_info, "file_size", ""))
     lossless = ext in {"flac", "wav", "ape", "alac"}
-    return {
+    local = _local_match(title, singers, local_tracks or [])
+    payload = {
         "token": token,
         "source": SUPPORTED_SOURCES.get(text(getattr(song_info, "source", "")), {}).get("short", text(getattr(song_info, "source", ""))),
         "source_id": text(getattr(song_info, "source", "")),
@@ -260,7 +261,54 @@ def _track_payload(song_info, token: str) -> Dict[str, Any]:
         "has_lyric": bool(getattr(song_info, "lyric", None)),
         "lossless": lossless,
         "quality": (ext.upper() + (f" · {size}" if size else "")) if ext else (size or "未知音质"),
+        "local_downloaded": bool(local),
     }
+    if local:
+        payload["local"] = local
+    return payload
+
+
+def _artist_matches(left: str, right: str) -> bool:
+    from .textutil import normalize_key
+
+    if not left or not right:
+        return False
+    a, b = normalize_key(left), normalize_key(right)
+    if not a or not b:
+        return False
+    if a == b or a in b or b in a:
+        return True
+    a_parts = {part for part in re.split(r"[/&,、;，；\s]+|\bfeat\b|\bft\b", left, flags=re.I) if part.strip()}
+    b_parts = {part for part in re.split(r"[/&,、;，；\s]+|\bfeat\b|\bft\b", right, flags=re.I) if part.strip()}
+    return any(normalize_key(x) and normalize_key(x) in normalize_key(y) for x in a_parts for y in b_parts)
+
+
+def _local_match(title: str, singers: str, tracks: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """在当前曲库中查找同歌名、同歌手的已下载歌曲。"""
+    from .textutil import normalize_key
+
+    if not tracks:
+        return None
+    song_title = normalize_key(title)
+    song_artist = str(singers or "").strip()
+    if not song_title:
+        return None
+    for track in tracks:
+        local_title = normalize_key(track.get("title") or "")
+        if not local_title or local_title != song_title:
+            continue
+        local_artist = str(track.get("artist") or "")
+        if song_artist and local_artist and not _artist_matches(song_artist, local_artist):
+            continue
+        return {
+            "id": track.get("id"),
+            "title": track.get("title") or title,
+            "artist": track.get("artist") or singers,
+            "path": track.get("path") or "",
+            "has_lyrics": bool(track.get("has_lyrics")),
+            "has_cover": bool(track.get("has_cover")),
+        }
+    return None
 
 
 class _NullProgress:
@@ -288,7 +336,7 @@ def _safe_search(client, keyword: str, url: str, bucket: list, progress) -> None
             time.sleep(1.2)
 
 
-def _drain(buckets: list, cursors: list, source: str, seen: set, lock: threading.Lock, emit) -> int:
+def _drain(buckets: list, cursors: list, source: str, seen: set, lock: threading.Lock, emit, local_tracks=None) -> int:
     count = 0
     for index, bucket in enumerate(buckets):
         while cursors[index] < len(bucket):
@@ -301,7 +349,7 @@ def _drain(buckets: list, cursors: list, source: str, seen: set, lock: threading
                         continue
                     seen.add(identifier)
                 token = REGISTRY.add(song_info, source)
-                emit("result", _track_payload(song_info, token))
+                emit("result", _track_payload(song_info, token, local_tracks))
                 count += 1
             except Exception:
                 continue
@@ -317,6 +365,13 @@ def search_stream(keyword: str, sources: Iterable[str]):
     seen: set = set()
     seen_lock = threading.Lock()
     active = {"n": 0}
+    try:
+        from . import db
+        from .paths import get_paths
+
+        local_tracks = db.all_tracks(get_paths())
+    except Exception:
+        local_tracks = []
     valid = [source for source in SOURCE_ORDER if source in set(sources)]
     if not valid:
         yield 'event: done\ndata: {"count": 0}\n\n'
@@ -343,11 +398,11 @@ def search_stream(keyword: str, sources: Iterable[str]):
             cursors = [0] * len(buckets)
             count = 0
             while True:
-                count += _drain(buckets, cursors, source, seen, seen_lock, emit)
+                count += _drain(buckets, cursors, source, seen, seen_lock, emit, local_tracks)
                 if not any(thread.is_alive() for thread in threads) or time.time() > deadline:
                     break
                 time.sleep(0.12)
-            count += _drain(buckets, cursors, source, seen, seen_lock, emit)
+            count += _drain(buckets, cursors, source, seen, seen_lock, emit, local_tracks)
             emit("source_done", {"source": source, "count": count, "timed_out": any(thread.is_alive() for thread in threads)})
         except Exception as exc:
             emit("source_error", {"source": source, "message": str(exc)})
@@ -510,6 +565,23 @@ def run_download(download_id: str, token: str, music_dir: str, paths, config) ->
                 pass
     except Exception as exc:
         _set_download(download_id, status="error", message=str(exc))
+
+
+def local_match_for_token(token: str, paths=None) -> Optional[Dict[str, Any]]:
+    entry = REGISTRY.get(token)
+    if not entry or not entry.get("song_info"):
+        return None
+    song = entry["song_info"]
+    title = str(getattr(song, "song_name", "") or "")
+    singers = str(getattr(song, "singers", "") or "")
+    try:
+        from . import db
+        from .paths import get_paths
+
+        tracks = db.all_tracks(paths or get_paths())
+    except Exception:
+        tracks = []
+    return _local_match(title, singers, tracks)
 
 
 def start_download(token: str, music_dir: str, paths, config) -> str:

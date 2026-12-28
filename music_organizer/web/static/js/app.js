@@ -361,7 +361,7 @@ function updateShell() {
 
 const PAGE_META = {
   dashboard: ['概览', '欢迎回来，这里是你的本地曲库'],
-  sources: ['音源', '在线搜索、试听并下载到当前曲库'],
+  sources: ['音源', '在线搜索、试听并下载到树莓派服务器'],
   library: ['音乐库', '浏览、播放与批量修复'],
   daily: ['每日推荐', '每天从你的曲库里挑一些好听的'],
   artists: ['歌手', '按歌手浏览歌曲与专辑'],
@@ -989,6 +989,7 @@ function sourceVisibleItems() {
   let rows = [...s.items];
   if (s.onlyLossless) rows = rows.filter((item) => item.lossless);
   return rows.sort((a, b) => {
+    if (a.local_downloaded !== b.local_downloaded) return a.local_downloaded ? -1 : 1;
     if (a.lossless !== b.lossless) return a.lossless ? -1 : 1;
     return String(a.song_name).localeCompare(String(b.song_name), 'zh-CN');
   });
@@ -1006,7 +1007,7 @@ function renderSourceResults() {
       : (s.items.length ? `共 ${rows.length} 条结果${s.onlyLossless ? '（仅无损）' : ''}` : '');
   }
   if (!s.items.length) {
-    box.innerHTML = `<div class="source-empty">${s.loading ? '<div class="boot-orb"></div><p>正在连接音源…</p>' : '<span class="source-empty-icon">♫</span><p>输入关键词，搜索在线音乐并下载到曲库</p><small>支持咪咕、网易云、酷我、QQ 等音源</small>'}</div>`;
+    box.innerHTML = `<div class="source-empty">${s.loading ? '<div class="boot-orb"></div><p>正在连接音源…</p>' : '<span class="source-empty-icon">♫</span><p>输入关键词，搜索在线音乐并下载到服务器</p><small>支持咪咕、网易云、酷我、QQ 等音源</small>'}</div>`;
     return;
   }
   if (!rows.length) {
@@ -1018,13 +1019,15 @@ function renderSourceResults() {
     return `<div class="source-row ${active ? 'playing' : ''}" data-token="${esc(item.token)}">
       <div class="source-cover">${item.cover_url ? `<img src="/api/source/cover/${esc(item.token)}" alt="" loading="lazy" onerror="this.style.display='none'">` : '<span>♫</span>'}</div>
       <div class="source-main">
-        <b>${esc(item.song_name)}</b>
+        <b>${esc(item.song_name)}${item.local_downloaded ? ' <span class="source-local-badge">本地已下载</span>' : ''}</b>
         <span>${esc(item.singers)}${item.album ? ' · ' + esc(item.album) : ''}</span>
       </div>
       <div class="source-quality ${item.lossless ? 'is-lossless' : ''}">${esc(item.quality || sourceQuality(item))}<small>${esc(item.source_label || item.source || '')}</small></div>
       <div class="source-actions">
         <button class="btn btn-ghost btn-sm" data-action="source-preview" data-token="${esc(item.token)}">${active ? '暂停' : '试听'}</button>
-        <button class="btn btn-primary btn-sm" data-action="source-download" data-token="${esc(item.token)}">下载</button>
+        ${item.local_downloaded
+          ? `<button class="btn btn-soft btn-sm" disabled title="本地曲库中已有同名同歌手歌曲">已下载</button>`
+          : `<button class="btn btn-primary btn-sm" data-action="source-download" data-token="${esc(item.token)}">下载到服务器</button>`}
       </div>
     </div>`;
   }).join('');
@@ -1038,7 +1041,7 @@ function renderSourceDownloads() {
   box.innerHTML = s.downloads.slice(-6).reverse().map((item) => {
     const percent = item.total > 0 ? Math.min(100, Math.round(item.downloaded / item.total * 100)) : (item.status === 'done' ? 100 : 0);
     return `<div class="source-download-row">
-      <div class="source-dl-head"><b>${esc(item.name || '下载任务')}</b><span>${item.status === 'done' ? '已完成' : item.status === 'error' ? '失败' : percent + '%'}</span></div>
+      <div class="source-dl-head"><b>${esc(item.name || '下载任务')}</b><span>${item.status === 'done' ? '已下载' : item.status === 'error' ? '失败' : percent + '%'}</span></div>
       <div class="source-dl-bar"><i style="width:${percent}%"></i></div>
       <small>${esc(item.status === 'done' ? (item.directory || item.path || '') : (item.message || '下载中…'))}</small>
     </div>`;
@@ -1053,7 +1056,7 @@ function renderSources() {
         <div>
           <div class="artist-kicker">ONLINE SOURCE · MUSICDL</div>
           <h1>音源</h1>
-          <p>在线搜索、试听并下载音乐到当前曲库目录</p>
+          <p>在线搜索、试听并下载音乐到树莓派服务器曲库</p>
         </div>
         <div class="source-notice">
           <b>音源可用性说明</b>
@@ -1070,7 +1073,7 @@ function renderSources() {
           <button class="btn btn-primary" data-action="source-search">搜索</button>
           <button class="btn btn-ghost ${s.onlyLossless ? 'active' : ''}" data-action="source-quality">只看无损</button>
         </div>
-        <div class="source-search-meta"><span id="sourceSearchStatus">${s.error || '音源搜索只用于下载，不会影响本地音乐搜索'}</span><span>下载目录：当前音乐目录 · 优先歌手文件夹</span></div>
+        <div class="source-search-meta"><span id="sourceSearchStatus">${s.error || '音源搜索只用于下载，不会影响本地音乐搜索'}</span><span>服务器下载目录：当前音乐目录 · 优先歌手文件夹</span></div>
       </section>
       <section class="source-results-card">
         <div class="source-table-head"><span>曲目</span><span>下载音质 / 来源</span><span></span></div>
@@ -1429,8 +1432,12 @@ function sourceDownload(token) {
   const s = sourceStore();
   const item = s.items.find((row) => row.token === token);
   if (!item) return;
+  if (item.local_downloaded) {
+    toast('这首歌本地曲库已经有下载，无需重复下载', 'ok', 3000);
+    return;
+  }
   const qualityText = item.quality || `${(item.ext || '').toUpperCase()} ${item.file_size || ''}`;
-  if (!window.confirm(`下载「${item.song_name}」\n音质：${qualityText}\n\n保存到当前音乐目录，优先放入已有歌手文件夹，否则放入“其他”。`)) return;
+  if (!window.confirm(`下载到服务器「${item.song_name}」\n音质：${qualityText}\n\n保存到树莓派当前音乐目录，优先放入已有歌手文件夹，否则放入“其他”。`)) return;
   api('/api/source/download', { method: 'POST', body: { token } }).then((res) => {
     const record = {
       id: res.download_id,
@@ -1450,7 +1457,10 @@ function sourceDownload(token) {
         renderSourceDownloads();
         if (data.status === 'done') {
           es.close();
-          toast(`下载完成：${data.path || data.name}`, 'ok', 5000);
+          item.local_downloaded = true;
+          item.local = item.local || { title: item.song_name, artist: item.singers, has_lyrics: true, has_cover: Boolean(item.cover_url) };
+          renderSourceResults();
+          toast(`已下载到服务器：${data.path || data.name}`, 'ok', 5000);
           loadOverview().then(() => {}).catch(() => {});
         } else if (data.status === 'error') {
           es.close();

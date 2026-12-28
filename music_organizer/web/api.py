@@ -614,6 +614,9 @@ def source_download():
     token = str(body.get("token") or "").strip()
     if not token:
         raise ApiError("缺少曲目 token")
+    local = sources.local_match_for_token(token, _paths())
+    if local and not body.get("force"):
+        return jsonify({"ok": False, "already_downloaded": True, "local": local, "error": "本地曲库已下载这首歌"}), 409
     download_id = sources.start_download(token, str(_cfg().music_dir or ""), _paths(), _cfg())
     return jsonify({"ok": True, "download_id": download_id})
 

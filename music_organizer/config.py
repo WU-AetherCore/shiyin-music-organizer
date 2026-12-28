@@ -32,7 +32,7 @@ AUDIO_EXTENSIONS = [
     ".wv",
 ]
 
-PROVIDER_NAMES = ["netease", "qqmusic", "lrclib", "itunes", "kugou"]
+PROVIDER_NAMES = ["netease", "qqmusic", "lrclib", "itunes", "kugou", "kuwo"]
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "schema": 1,
@@ -81,8 +81,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "max_backups": 300,
     },
     "providers": {
-        "lyrics": ["netease", "qqmusic", "lrclib", "kugou"],
-        "cover": ["netease", "qqmusic", "itunes", "kugou"],
+        "lyrics": ["netease", "qqmusic", "lrclib", "kugou", "kuwo"],
+        "cover": ["netease", "qqmusic", "itunes", "kugou", "kuwo"],
         "timeout": 12,
         "retries": 1,
         "proxy": "",
@@ -238,6 +238,12 @@ class Config:
                 cfg.data["providers"]["lyrics"] = lyrics + ["kugou"]
             if isinstance(cover, list) and cover == ["netease", "qqmusic", "itunes"]:
                 cfg.data["providers"]["cover"] = cover + ["kugou"]
+            lyrics = cfg.get("providers.lyrics")
+            cover = cfg.get("providers.cover")
+            if isinstance(lyrics, list) and lyrics == ["netease", "qqmusic", "lrclib", "kugou"]:
+                cfg.data["providers"]["lyrics"] = lyrics + ["kuwo"]
+            if isinstance(cover, list) and cover == ["netease", "qqmusic", "itunes", "kugou"]:
+                cfg.data["providers"]["cover"] = cover + ["kuwo"]
         except Exception:
             pass
         if create and not paths.config_file.exists():

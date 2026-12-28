@@ -18,6 +18,7 @@ from .base import CoverHit, CoverProvider, LyricsHit, LyricsProvider, ProviderEr
 from .http import HttpClient
 from .itunes import ITunesCoverProvider
 from .kugou import KugouCoverProvider, KugouLyricsProvider
+from .kuwo import KuwoCoverProvider, KuwoLyricsProvider
 from .lrclib import LRCLibProvider
 from .netease import NetEaseCoverProvider, NetEaseLyricsProvider
 from .qqmusic import QQMusicCoverProvider, QQMusicLyricsProvider
@@ -27,6 +28,7 @@ LYRICS_PROVIDERS = {
     "qqmusic": QQMusicLyricsProvider,
     "lrclib": LRCLibProvider,
     "kugou": KugouLyricsProvider,
+    "kuwo": KuwoLyricsProvider,
 }
 
 COVER_PROVIDERS = {
@@ -34,6 +36,7 @@ COVER_PROVIDERS = {
     "qqmusic": QQMusicCoverProvider,
     "itunes": ITunesCoverProvider,
     "kugou": KugouCoverProvider,
+    "kuwo": KuwoCoverProvider,
 }
 
 PROVIDER_LABELS = {
@@ -42,6 +45,7 @@ PROVIDER_LABELS = {
     "lrclib": "LRCLIB",
     "itunes": "iTunes",
     "kugou": "酷狗音乐",
+    "kuwo": "酷我音乐",
 }
 
 PROVIDER_HOMEPAGES = {
@@ -50,6 +54,7 @@ PROVIDER_HOMEPAGES = {
     "lrclib": "https://lrclib.net",
     "itunes": "https://music.apple.com",
     "kugou": "https://www.kugou.com",
+    "kuwo": "https://www.kuwo.cn",
 }
 
 _ALLOWED_IMAGE_HOSTS = (
@@ -60,6 +65,8 @@ _ALLOWED_IMAGE_HOSTS = (
     "mzstatic.com",
     "itunes.apple.com",
     "lrclib.net",
+    "kwcdn.kuwo.cn",
+    "kuwo.cn",
 )
 
 
@@ -276,7 +283,7 @@ def search_lyrics(query: TrackQuery, config: Config, limit: int = 10) -> SearchR
         return cached
 
     started = time.time()
-    results, errors = _run_providers(names, LYRICS_PROVIDERS, "search", query, config, limit, timeout_limit=22.0)
+    results, errors = _run_providers(names, LYRICS_PROVIDERS, "search", query, config, limit, timeout_limit=8.0)
     hits: List[LyricsHit] = []
     for index, name in enumerate(names):
         bonus = max(0.0, 3.0 - index * 0.6)
@@ -435,7 +442,7 @@ def _guess_mime(data: bytes) -> str:
 
 def provider_catalog() -> List[Dict[str, Any]]:
     items = []
-    for name in ("netease", "qqmusic", "lrclib", "itunes", "kugou"):
+    for name in ("netease", "qqmusic", "lrclib", "itunes", "kugou", "kuwo"):
         items.append(
             {
                 "name": name,
@@ -461,7 +468,7 @@ def provider_self_test(config: Config) -> List[Dict[str, Any]]:
     )
     kwargs = _provider_kwargs(config)
     report: List[Dict[str, Any]] = []
-    for name, cls in (("netease", NetEaseLyricsProvider), ("qqmusic", QQMusicLyricsProvider), ("lrclib", LRCLibProvider), ("kugou", KugouLyricsProvider)):
+    for name, cls in (("netease", NetEaseLyricsProvider), ("qqmusic", QQMusicLyricsProvider), ("lrclib", LRCLibProvider), ("kugou", KugouLyricsProvider), ("kuwo", KuwoLyricsProvider)):
         started = time.time()
         try:
             hits = cls(**kwargs).search(query, limit=5)
