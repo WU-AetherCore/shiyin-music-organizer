@@ -1883,8 +1883,8 @@ function renderFiles() {
           <div class="files-root-path">${esc(root || '未选择')}</div>
           <div class="files-root-meta">${f.disk?.free ? `剩余 ${fmtSize(f.disk.free)} / ${fmtSize(f.disk.total)}` : '正在读取磁盘信息…'}${f.original?.exists ? ` · 原始快照 ${esc(f.original.created_at || '')}` : ' · 尚未修改'}</div>
         </div>
-        <button class="btn btn-ghost btn-sm" data-action="file-refresh">${ICONS.refresh}<span>刷新</span></button>
         <div class="files-root-transfer" id="filesRootTransfer" hidden></div>
+        <button class="btn btn-ghost btn-sm" data-action="file-refresh">${ICONS.refresh}<span>刷新</span></button>
       </div>
 
       <div class="files-toolbar card card-pad" style="padding:12px 14px">
@@ -2035,12 +2035,12 @@ function renderStorageDevices() {
         <small>${esc(device.path)}</small>
         <small>剩余 ${fmtSize(device.free)} / 共 ${fmtSize(device.size)}</small>
       </div>
+      <div class="storage-device-transfer" data-device-transfer="${esc(device.path)}" hidden></div>
       <div class="storage-device-btns">
         <button class="btn btn-primary btn-sm" data-action="storage-open" data-path="${esc(device.path)}">打开</button>
         <button class="btn btn-soft btn-sm" data-action="storage-export" data-path="${esc(device.path)}">复制到外接存储</button>
         ${device.can_eject ? `<button class="btn btn-safe btn-sm" data-action="storage-eject" data-path="${esc(device.path)}" ${ejecting ? 'disabled' : ''}>${ejecting ? '弹出中…' : '安全弹出'}</button>` : ''}
       </div>
-      <div class="storage-device-transfer" data-device-transfer="${esc(device.path)}" hidden></div>
     </div>`;
   }).join('');
   box.innerHTML = `<div class="storage-devices-head"><span>外接存储 · ${summary}</span><span class="spacer"></span><button class="btn btn-ghost btn-sm" data-action="storage-scan">${st.scanning ? '扫描中…' : '重新扫描'}</button></div>
@@ -2613,18 +2613,17 @@ function transferMetrics(item) {
   return { p, active, cancelling, doneBytes, totalBytes, doneFiles, totalFiles, percent, speed, eta, remainFiles, remainBytes, current, status, tone };
 }
 
-function transferCardHtml(item, { inline = false, queued = 0 } = {}) {
+function transferCardHtml(item, { queued = 0, targetDisplay = '' } = {}) {
   const m = transferMetrics(item);
   const dest = item.dest || {};
-  const destScope = dest.scope === 'external' ? '外接存储' : dest.scope === 'local' ? '音乐库' : '';
-  const targetText = dest.path ? (destScope ? `${destScope} · ${dest.path}` : dest.path) : destScope;
   const skipped = Number(item.skipped || 0) || 0;
   const errors = Array.isArray(item.errors) ? item.errors.length : 0;
   const etaText = m.active
-    ? (item.status === 'queued' ? '等待前一个任务' : (m.cancelling ? '等待当前分片结束' : `约 ${fmtEta(m.eta)}`))
-    : '已结束';
-  const speedSub = m.active ? (item.status === 'queued' ? '等待中' : '实时速度') : '—';
-  return `<div class="transfer-card${m.active ? ' active' : ''}${inline ? ' inline' : ''}">
+    ? (item.status === 'queued' ? '等待中' : (m.cancelling ? '正在终止' : `约 ${fmtEta(m.eta)}`))
+    : '';
+  const target = targetDisplay || (dest.path || '');
+  const currentText = m.active && m.current ? `当前：${m.current}` : '';
+  return `<div class="transfer-card inline${m.active ? ' active' : ''}">
     <div class="transfer-head">
       <span class="transfer-dot${m.active ? ' live' : ''}"></span>
       <b class="transfer-title">${esc(item.label || '文件传输')}</b>
@@ -2636,14 +2635,16 @@ function transferCardHtml(item, { inline = false, queued = 0 } = {}) {
       ${m.active ? `<button class="transfer-cancel btn btn-danger btn-sm" data-action="transfer-cancel" data-id="${esc(item.id)}" ${m.cancelling ? 'disabled' : ''}>${m.cancelling ? '终止中…' : '终止'}</button>` : ''}
     </div>
     <div class="transfer-bar"><i style="width:${Math.min(100, Math.max(0, m.percent))}%"></i></div>
-    <div class="transfer-stats">
-      <div class="transfer-stat"><small>已传输</small><b>${fmtSize(m.doneBytes)}</b><span>共 ${fmtSize(m.totalBytes)}</span></div>
-      <div class="transfer-stat"><small>文件</small><b>${m.doneFiles} / ${m.totalFiles}</b><span>剩 ${m.remainFiles} 个</span></div>
-      <div class="transfer-stat"><small>速度</small><b>${fmtSize(m.speed)}/s</b><span>${speedSub}</span></div>
-      <div class="transfer-stat"><small>剩余</small><b>${fmtSize(m.remainBytes)}</b><span>${etaText}</span></div>
+    <div class="transfer-inline-stats">
+      <span>已传 <b>${fmtSize(m.doneBytes)}</b> / ${fmtSize(m.totalBytes)}</span>
+      <span>文件 <b>${m.doneFiles}/${m.totalFiles}</b> · 剩 ${m.remainFiles} 个</span>
+      <span>速度 <b>${fmtSize(m.speed)}/s</b></span>
+      <span>剩余 <b>${fmtSize(m.remainBytes)}</b>${etaText ? ` · ${etaText}` : ''}</span>
     </div>
-    ${m.active && m.current ? `<div class="transfer-line"><span>当前文件</span><b title="${esc(m.current)}">${esc(m.current)}</b></div>` : ''}
-    ${targetText ? `<div class="transfer-line"><span>目标</span><b title="${esc(dest.path || '')}">${esc(targetText)}</b></div>` : ''}
+    <div class="transfer-inline-foot">
+      ${currentText ? `<span class="transfer-inline-current" title="${esc(m.current)}">${esc(currentText)}</span>` : '<span class="transfer-inline-current"></span>'}
+      ${target ? `<span class="transfer-inline-target" title="${esc(dest.path || '')}">目标：${esc(target)}</span>` : ''}
+    </div>
     ${errors ? `<div class="transfer-errors">失败 ${errors} 项</div>` : ''}
   </div>`;
 }
@@ -2665,8 +2666,10 @@ function renderDeviceTransferPanels() {
   for (const panel of panels) {
     const devicePath = panel.dataset.deviceTransfer || '';
     if (primary && primary.dest?.scope === 'external' && pathWithinRoot(primary.dest?.path || '', devicePath)) {
+      const relative = storageRelativeTarget(devicePath, primary.dest?.path || '');
+      const targetDisplay = relative === '设备根目录' ? '外接存储' : `外接存储 / ${relative}`;
       panel.hidden = false;
-      panel.innerHTML = transferCardHtml(primary, { inline: true, queued });
+      panel.innerHTML = transferCardHtml(primary, { queued, targetDisplay });
     } else {
       panel.hidden = true;
       panel.innerHTML = '';
@@ -2685,8 +2688,14 @@ function renderFilesTransferSummary() {
     box.innerHTML = '';
     return;
   }
+  let targetDisplay = '音乐库';
+  const root = state.files.root || state.overview?.music_dir || '';
+  if (root && primary.dest?.path) {
+    const relative = storageRelativeTarget(root, primary.dest.path);
+    targetDisplay = relative === '设备根目录' ? '音乐库' : `音乐库 / ${relative}`;
+  }
   box.hidden = false;
-  box.innerHTML = transferCardHtml(primary, { inline: true, queued });
+  box.innerHTML = transferCardHtml(primary, { queued, targetDisplay });
 }
 
 function renderTransferPanels() {

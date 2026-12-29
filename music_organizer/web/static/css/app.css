@@ -1323,13 +1323,13 @@ body:not(.is-playing) .eq-bars { opacity: 0; }
    文件管理
    ------------------------------------------------------------------------- */
 .files-page { display: flex; flex-direction: column; gap: 16px; }
-.files-root { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 14px 18px; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; background: linear-gradient(100deg, rgba(124,92,255,.08), rgba(56,232,255,.03)); }
+.files-root { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; background: linear-gradient(100deg, rgba(124,92,255,.08), rgba(56,232,255,.03)); }
 .files-root-icon { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: var(--accent-2); background: rgba(124,92,255,.12); flex: none; }
 .files-root-main { min-width: 0; flex: 1; }
 .files-root-label { font-size: 10px; color: var(--dim); letter-spacing: .09em; text-transform: uppercase; }
 .files-root-path { margin-top: 3px; font-family: var(--mono); font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-root-meta { margin-top: 4px; font-size: 10.5px; color: var(--dim); }
-.files-root-transfer { flex: 0 0 100%; min-width: 0; }
+.files-root-transfer { flex: 1 1 360px; min-width: 0; max-width: 760px; }
 .files-root-transfer[hidden] { display: none; }
 .files-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .files-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -1750,12 +1750,12 @@ body.desktop-shell .desktop-close { display: grid; place-items: center; }
 .storage-devices-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 2px 8px; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
 .storage-device-list { display: flex; flex-direction: column; gap: 8px; }
 .storage-device-card {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; padding: 12px 16px;
+  display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 16px;
   border: 1px solid rgba(56, 232, 255, .16); border-radius: 15px;
   background: linear-gradient(112deg, rgba(56, 232, 255, .065), rgba(124, 92, 255, .07));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .035);
 }
-.storage-device-transfer { flex: 0 0 100%; min-width: 0; }
+.storage-device-transfer { flex: 1 1 360px; min-width: 0; max-width: 760px; }
 .storage-device-transfer[hidden] { display: none; }
 .storage-device-card.ejected { border-color: rgba(255, 255, 255, .07); background: rgba(255, 255, 255, .018); }
 .storage-device-card.ejected .storage-device-icon { color: var(--dim); background: rgba(255, 255, 255, .04); }
@@ -1827,44 +1827,42 @@ body.desktop-shell .desktop-close { display: grid; place-items: center; }
 
 /* ===== 后台传输任务面板 ===== */
 .transfer-card {
-  padding: 14px 15px; border: 1px solid rgba(255,255,255,.085); border-radius: 15px;
-  background: linear-gradient(145deg, rgba(255,255,255,.035), rgba(255,255,255,.015));
+  min-width: 0; padding: 6px 12px; border: 1px solid rgba(255,255,255,.085); border-radius: 12px;
+  background: rgba(5,10,22,.42);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.025);
 }
-.transfer-card.inline { padding: 14px 16px; border-radius: 14px; background: rgba(5,10,22,.48); }
 .transfer-card.active {
-  border-color: rgba(79,141,255,.36);
-  background: linear-gradient(135deg, rgba(47,125,246,.12), rgba(109,99,255,.06));
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.045);
+  border-color: rgba(79,141,255,.32);
+  background: linear-gradient(135deg, rgba(47,125,246,.10), rgba(109,99,255,.045));
 }
-.transfer-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.transfer-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+.transfer-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.transfer-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }
 .transfer-dot.live { background: #56d8ff; animation: transfer-pulse 1.4s ease-in-out infinite; }
-.transfer-title { min-width: 0; flex: 0 1 auto; font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.transfer-state { flex: none; padding: 2px 8px; border-radius: 999px; border: 1px solid transparent; font-size: 9.5px; line-height: 1.55; white-space: nowrap; }
+.transfer-title { min-width: 0; flex: 0 1 auto; font-size: 11.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.transfer-state { flex: none; padding: 1px 7px; border-radius: 999px; border: 1px solid transparent; font-size: 9px; line-height: 1.55; white-space: nowrap; }
 .transfer-state.running { color: #a9c8ff; background: rgba(79,141,255,.13); border-color: rgba(79,141,255,.2); }
 .transfer-state.done { color: #7de7bf; background: rgba(46,213,160,.12); border-color: rgba(46,213,160,.2); }
 .transfer-state.error { color: #ff9caf; background: rgba(255,92,124,.12); border-color: rgba(255,92,124,.2); }
 .transfer-state.warning { color: #ffd18c; background: rgba(255,181,71,.12); border-color: rgba(255,181,71,.2); }
 .transfer-state.muted { color: var(--dim); background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.07); }
-.transfer-queued, .transfer-skipped { flex: none; font-size: 9.5px; color: var(--dim); white-space: nowrap; }
+.transfer-queued, .transfer-skipped { flex: none; font-size: 9px; color: var(--dim); white-space: nowrap; }
 .transfer-head-spacer { flex: 1; min-width: 4px; }
-.transfer-percent { flex: none; font-family: var(--mono); font-size: 12px; color: #dbe8ff; }
-.transfer-cancel { height: 26px; padding: 0 11px; font-size: 10.5px; border-radius: 8px; flex: none; }
-.transfer-bar { height: 7px; margin: 11px 0 12px; overflow: hidden; border-radius: 999px; background: rgba(255,255,255,.09); }
-.transfer-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2f7df6, #56d8ff); box-shadow: 0 0 12px rgba(56,232,255,.3); transition: width .28s ease; }
-.transfer-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.transfer-stat { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.transfer-stat small { font-size: 9.5px; color: var(--dim); letter-spacing: .03em; }
-.transfer-stat b { font-size: 11.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.transfer-stat span { font-size: 9.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.transfer-line { display: flex; gap: 10px; margin-top: 8px; font-size: 10px; line-height: 1.5; min-width: 0; }
-.transfer-line > span { flex: none; width: 50px; color: var(--dim); }
-.transfer-line > b { min-width: 0; flex: 1; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.transfer-errors { margin-top: 7px; font-size: 10px; color: #ff9caf; }
+.transfer-percent { flex: none; font-family: var(--mono); font-size: 10.5px; color: #dbe8ff; }
+.transfer-cancel { height: 20px; padding: 0 8px; font-size: 9.5px; border-radius: 7px; flex: none; }
+.transfer-bar { height: 5px; margin: 5px 0; overflow: hidden; border-radius: 999px; background: rgba(255,255,255,.09); }
+.transfer-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2f7df6, #56d8ff); box-shadow: 0 0 10px rgba(56,232,255,.3); transition: width .28s ease; }
+.transfer-inline-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 14px; font-size: 10px; line-height: 1.4; color: var(--dim); }
+.transfer-inline-stats b { color: var(--text); font-weight: 600; }
+.transfer-inline-foot { display: flex; align-items: center; gap: 12px; margin-top: 3px; min-width: 0; font-size: 9.5px; line-height: 1.35; color: var(--muted); }
+.transfer-inline-current { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.transfer-inline-target { flex: 0 1 auto; max-width: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.transfer-errors { margin-top: 4px; font-size: 9.5px; color: #ff9caf; }
 @keyframes transfer-pulse { 0% { box-shadow: 0 0 0 0 rgba(86,216,255,.45); } 70% { box-shadow: 0 0 0 6px rgba(86,216,255,0); } 100% { box-shadow: 0 0 0 0 rgba(86,216,255,0); } }
-@media (max-width: 600px) {
-  .transfer-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1180px) {
+  .files-root, .storage-device-card { flex-wrap: wrap; }
+  .files-root-transfer, .storage-device-transfer { flex: 0 0 100%; max-width: none; }
+}
+@media (max-width: 1200px) {
   .transfer-queued, .transfer-skipped { display: none; }
 }
 
