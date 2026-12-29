@@ -1728,3 +1728,138 @@ body.desktop-shell .desktop-close { display: grid; place-items: center; }
 /* ===== 音源本地已下载标识 ===== */
 .source-local-badge { display:inline-flex; align-items:center; margin-left:6px; padding:1px 6px; border-radius:999px; background:rgba(46,213,160,.14); color:#64e3b6; font-size:10px; font-weight:600; vertical-align:middle; }
 .source-actions .btn[disabled] { opacity:.72; cursor:default; }
+
+/* ===== 选中态按钮（只看无损等） ===== */
+.btn.active,
+.btn-ghost.active {
+  color: #fff;
+  border-color: rgba(79, 141, 255, .95);
+  background: linear-gradient(135deg, #2f7df6, #4f8dff 55%, #6d63ff);
+  box-shadow: 0 0 0 3px rgba(79, 141, 255, .18), 0 6px 16px rgba(47, 125, 246, .32);
+}
+.btn.active:hover,
+.btn-ghost.active:hover {
+  color: #fff;
+  border-color: #8ab8ff;
+  background: linear-gradient(135deg, #3b88ff, #5b98ff 55%, #7a70ff);
+}
+
+/* ===== 外接存储设备卡片 ===== */
+.storage-devices-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 2px 8px; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
+.storage-device-list { display: flex; flex-direction: column; gap: 8px; }
+.storage-device-card {
+  display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 16px;
+  border: 1px solid rgba(56, 232, 255, .16); border-radius: 15px;
+  background: linear-gradient(112deg, rgba(56, 232, 255, .065), rgba(124, 92, 255, .07));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .035);
+}
+.storage-device-card.ejected { border-color: rgba(255, 255, 255, .07); background: rgba(255, 255, 255, .018); }
+.storage-device-card.ejected .storage-device-icon { color: var(--dim); background: rgba(255, 255, 255, .04); }
+.storage-device-card.ejected .storage-device-main b { color: var(--muted); }
+.storage-device-icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 12px; color: var(--accent-3); background: rgba(56, 232, 255, .1); }
+.storage-device-icon svg { width: 20px; height: 20px; }
+.storage-device-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.storage-device-main b { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.storage-device-main small { font-size: 10.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.storage-device-main small:nth-of-type(2) { color: var(--muted); }
+.storage-device-btns { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; flex: none; }
+.storage-device-btns .btn { min-width: 0; }
+.storage-devices-head .spacer { flex: 1; }
+.btn-safe { color: #85e8b8; border-color: rgba(48, 205, 140, .32); background: rgba(48, 205, 140, .10); }
+.btn-safe:hover { color: #c4ffe4; border-color: rgba(48, 205, 140, .58); background: rgba(48, 205, 140, .19); }
+.btn-safe:disabled { opacity: .55; }
+.storage-empty { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.storage-empty b { font-size: 13px; }
+.storage-empty > span { flex: 1; min-width: 200px; font-size: 11px; line-height: 1.6; color: var(--dim); }
+
+/* ===== 外接存储文件浏览器 ===== */
+.modal-xl { width: min(1060px, 100%); }
+.storage-browser { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.storage-body { min-height: 0; overflow-y: auto; padding: 14px 18px 18px; }
+.storage-toolbar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 10px; }
+.storage-toolbar .files-breadcrumbs { min-width: 170px; flex: 1 1 220px; }
+.storage-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; font-size: 10.5px; color: var(--dim); }
+.storage-meta .spacer { flex: 1; }
+.storage-meta .files-search { width: 180px; }
+.storage-meta .files-select { width: 108px; }
+.storage-list { border: 1px solid rgba(255, 255, 255, .07); border-radius: 14px; overflow: hidden; background: rgba(255, 255, 255, .012); }
+.storage-loading { padding: 42px 18px; text-align: center; font-size: 12px; color: var(--dim); }
+.storage-row { cursor: default; }
+.storage-browser .modal-foot { align-items: center; flex-wrap: wrap; }
+.storage-browser .modal-foot .modal-note { flex: 1 1 320px; }
+.storage-transfer-modal .field { margin-bottom: 10px; }
+.modal-export { width: min(640px, 100%); }
+.file-transfer-modal .field { margin-bottom: 12px; }
+.file-transfer-modal .file-modal-note { margin: 2px 0 12px; line-height: 1.65; }
+.storage-source-hint { margin: -3px 0 12px; line-height: 1.65; }
+.storage-target-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.storage-target-note { margin: -2px 0 12px; line-height: 1.6; }
+.storage-target-path {
+  flex: 1; min-width: 0; height: 40px; display: flex; align-items: center;
+  padding: 0 12px; border: 1px solid var(--border); border-radius: 11px;
+  background: rgba(5, 8, 15, .45); color: var(--text); font-size: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ===== 目标文件夹选择器 ===== */
+.modal-picker { width: min(720px, 100%); }
+.storage-picker { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.storage-picker-body { padding: 14px 18px 18px; min-height: 0; }
+.storage-picker-new { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+.storage-picker-new .input { flex: 1; min-width: 0; }
+.storage-picker-list {
+  border: 1px solid rgba(255, 255, 255, .07); border-radius: 13px;
+  background: rgba(255, 255, 255, .012); overflow-y: auto; max-height: min(42vh, 360px);
+}
+.storage-picker-row {
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 13px;
+  border: 0; border-bottom: 1px solid rgba(255, 255, 255, .045); background: transparent;
+  color: var(--text); text-align: left; cursor: pointer;
+}
+.storage-picker-row:last-child { border-bottom: 0; }
+.storage-picker-row:hover { background: rgba(124, 92, 255, .09); }
+.storage-picker-name { flex: 1; min-width: 0; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.storage-picker-go { flex: none; color: var(--dim); font-size: 10.5px; }
+
+/* ===== 后台传输任务面板 ===== */
+.transfer-dock {
+  position: fixed; right: 18px; bottom: calc(var(--player-h) + 22px); z-index: 95;
+  width: min(370px, calc(100vw - 36px)); max-height: min(45vh, 260px); overflow-y: auto;
+  padding: 10px; border: 1px solid var(--border-strong); border-radius: 16px;
+  background: rgba(9, 15, 29, .97); backdrop-filter: blur(16px);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .55);
+}
+.has-transfer-dock .toast-root { bottom: calc(var(--player-h) + 300px); }
+.transfer-dock-head { display: flex; align-items: center; gap: 8px; padding: 1px 3px 7px; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
+.transfer-dock-head .spacer { flex: 1; }
+.transfer-card { padding: 10px 11px; border: 1px solid rgba(255, 255, 255, .075); border-radius: 11px; background: rgba(255, 255, 255, .025); }
+.transfer-card + .transfer-card { margin-top: 7px; }
+.transfer-card.active { border-color: rgba(79, 141, 255, .34); background: linear-gradient(120deg, rgba(79, 141, 255, .09), rgba(124, 92, 255, .04)); }
+.transfer-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; }
+.transfer-row b { min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.transfer-row span { flex: none; font-family: var(--mono); font-size: 11px; color: #b9d1ff; }
+.transfer-bar { height: 6px; margin: 8px 0; overflow: hidden; border-radius: 999px; background: rgba(255, 255, 255, .09); }
+.transfer-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2f7df6, #56d8ff); box-shadow: 0 0 10px rgba(56, 232, 255, .35); transition: width .28s ease; }
+.transfer-meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 10px; line-height: 1.55; color: var(--dim); }
+.transfer-current { margin-top: 4px; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.transfer-error { margin-top: 4px; font-size: 10px; color: #ff9caf; }
+
+/* ===== 回收站容量/工具栏 ===== */
+.trash-toolbar { flex-wrap: wrap; }
+.trash-info { padding: 4px 9px; border-radius: 999px; background: rgba(124, 92, 255, .1); color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+
+@media (max-width: 700px) {
+  .storage-toolbar .files-breadcrumbs { flex-basis: 100%; }
+  .storage-toolbar .btn { flex: 1 1 auto; justify-content: center; }
+  .storage-body { padding: 12px; }
+  .storage-meta .files-search { width: 100%; }
+  .transfer-dock { right: 10px; left: 10px; width: auto; bottom: calc(var(--player-h) + 14px); }
+  .trash-toolbar .spacer { flex-basis: 100%; }
+  .storage-device-card { flex-wrap: wrap; align-items: flex-start; }
+  .storage-device-btns { width: 100%; justify-content: flex-start; }
+  .storage-device-btns .btn { flex: 1 1 auto; justify-content: center; }
+  .storage-target-field { flex-wrap: wrap; }
+  .storage-target-path { flex-basis: 100%; }
+  .storage-picker-new { flex-wrap: wrap; }
+  .storage-picker-new .input { flex-basis: 100%; }
+}

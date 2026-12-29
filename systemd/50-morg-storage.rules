@@ -1,0 +1,11 @@
+// 允许音乐整理插件的服务用户挂载/安全卸载由 UDisks 管理的外接存储。
+// 安装脚本会把下面的用户名占位符替换为实际的系统用户。
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "__MORG_USER__") return;
+    if (action.id === "org.freedesktop.udisks2.filesystem-unmount-others" ||
+        action.id === "org.freedesktop.udisks2.filesystem-mount" ||
+        action.id === "org.freedesktop.udisks2.filesystem-mount-other-seat" ||
+        action.id === "org.freedesktop.udisks2.filesystem-mount-other-user") {
+        return polkit.Result.YES;
+    }
+});

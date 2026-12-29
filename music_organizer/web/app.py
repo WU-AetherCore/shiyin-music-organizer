@@ -26,6 +26,7 @@ from .device_auth import (
     get_pending_device_days,
 )
 from .files_api import bp as files_bp
+from .storage_api import bp as storage_bp
 
 log = get_logger("app")
 
@@ -92,6 +93,7 @@ def create_app(
     app.register_blueprint(api_bp)
     app.register_blueprint(media_bp)
     app.register_blueprint(files_bp)
+    app.register_blueprint(storage_bp)
 
     # ------------------------------------------------------------------
     @app.before_request

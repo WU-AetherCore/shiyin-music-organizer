@@ -1259,7 +1259,7 @@ def trash_duplicates():
     return jsonify({"ok": True, "moved": moved, "errors": errors, "trash_dir": str(_paths().trash_dir / stamp)})
 
 
-def _trash_items(limit: int = 200) -> List[Dict[str, Any]]:
+def _trash_items(limit: Optional[int] = 200) -> List[Dict[str, Any]]:
     root = _paths().trash_dir
     if not root.is_dir():
         return []
@@ -1286,14 +1286,14 @@ def _trash_items(limit: int = 200) -> List[Dict[str, Any]]:
             "is_audio": original.suffix.lower() in {".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".opus", ".wav", ".aiff", ".aif", ".ape", ".wv"},
         })
     items.sort(key=lambda item: item["mtime"], reverse=True)
-    return items[:limit]
+    return items if limit is None else items[:limit]
 
 
 @bp.get("/trash")
 def list_trash():
-    items = _trash_items()
+    items = _trash_items(limit=None)
     total_size = sum(int(item["size"]) for item in items)
-    return jsonify({"ok": True, "items": items, "count": len(items), "size": total_size, "trash_dir": str(_paths().trash_dir)})
+    return jsonify({"ok": True, "items": items[:200], "count": len(items), "size": total_size, "shown": len(items[:200]), "trash_dir": str(_paths().trash_dir)})
 
 
 @bp.post("/trash/restore")
@@ -1340,6 +1340,76 @@ def restore_trash():
             pass
         db.log_activity("从回收站恢复", "ok", f"恢复了 {len(restored)} 个文件", source="web", paths=_paths())
     return jsonify({"ok": True, "restored": restored, "errors": errors})
+
+
+def _trash_prune(root: Path, path: Path) -> None:
+    current = path.parent
+    while current != root and root in current.parents:
+        try:
+            current.rmdir()
+        except OSError:
+            break
+        current = current.parent
+
+
+@bp.post("/trash/delete")
+def delete_trash():
+    body = _body()
+    ids = body.get("items") if isinstance(body.get("items"), list) else []
+    if not ids:
+        raise ApiError("请选择要永久删除的文件")
+    root = _paths().trash_dir.resolve()
+    removed: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+    for raw in ids[:500]:
+        item_id = str(raw)
+        source = (root / item_id).resolve()
+        try:
+            relative = source.relative_to(root)
+        except ValueError:
+            errors.append({"id": item_id, "error": "回收站路径不合法"})
+            continue
+        if len(relative.parts) < 2 or not source.is_file():
+            errors.append({"id": item_id, "error": "文件不存在"})
+            continue
+        try:
+            size = source.stat().st_size
+            source.unlink()
+            _trash_prune(root, source)
+            removed.append({"id": item_id, "name": source.name, "size": size})
+        except OSError as exc:
+            errors.append({"id": item_id, "error": str(exc)})
+    if removed:
+        db.log_activity("永久删除回收站文件", "ok", f"永久删除 {len(removed)} 个文件", source="web", paths=_paths())
+    items = _trash_items(limit=None)
+    return jsonify({"ok": True, "removed": removed, "errors": errors,
+                    "count": len(items), "size": sum(int(item["size"]) for item in items)})
+
+
+@bp.post("/trash/clear")
+def clear_trash():
+    root = _paths().trash_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    removed = 0
+    total_size = 0
+    if root.is_dir():
+        for path in list(root.rglob("*")):
+            if path.is_file():
+                try:
+                    total_size += path.stat().st_size
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        for path in sorted(root.iterdir(), key=lambda p: len(p.parts), reverse=True):
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+            except OSError:
+                pass
+    if removed:
+        db.log_activity("清空回收站", "ok", f"清空 {removed} 个文件（{total_size} 字节）", source="web", paths=_paths())
+    return jsonify({"ok": True, "removed": removed, "size": total_size, "count": 0, "remaining_size": 0})
 
 
 @bp.get("/activity")

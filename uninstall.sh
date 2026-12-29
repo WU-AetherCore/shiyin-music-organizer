@@ -17,6 +17,7 @@ for unit in music-organizer.service music-organizer-auto.service music-organizer
   fi
 done
 rm -f /usr/local/sbin/music-organizer-fix-perms
+rm -f /etc/polkit-1/rules.d/50-morg-storage.rules
 systemctl daemon-reload
 
 if [[ -L /usr/local/bin/morg ]]; then

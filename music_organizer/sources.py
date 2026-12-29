@@ -223,6 +223,10 @@ REGISTRY = TrackRegistry()
 DOWNLOADS: Dict[str, Dict[str, Any]] = {}
 DL_LOCK = threading.Lock()
 ORIGIN_LOCK = threading.Lock()
+SOURCE_DOWNLOAD_WORKERS = max(1, int(os.environ.get("MORG_DOWNLOAD_WORKERS", "2")))
+_DOWNLOAD_SLOTS = threading.Semaphore(SOURCE_DOWNLOAD_WORKERS)
+_SCAN_TIMER: Optional[threading.Timer] = None
+_SCAN_TIMER_LOCK = threading.Lock()
 
 
 def _safe_name(name: str) -> str:
@@ -685,7 +689,36 @@ def _attach_source_media(filename: Path, song, entry: dict) -> None:
             pass
 
 
+def _schedule_scan(config, paths, delay: float = 15.0) -> None:
+    """批量下载完成后合并扫描，避免每首歌都扫一遍整库。"""
+    global _SCAN_TIMER
+
+    def fire() -> None:
+        global _SCAN_TIMER
+        with _SCAN_TIMER_LOCK:
+            _SCAN_TIMER = None
+        try:
+            from . import jobs
+
+            jobs.start_scan(config, paths, full=False)
+        except Exception:
+            pass
+
+    with _SCAN_TIMER_LOCK:
+        if _SCAN_TIMER is not None:
+            _SCAN_TIMER.cancel()
+        _SCAN_TIMER = threading.Timer(delay, fire)
+        _SCAN_TIMER.daemon = True
+        _SCAN_TIMER.start()
+
+
 def run_download(download_id: str, token: str, music_dir: str, paths, config) -> None:
+    _set_download(download_id, status="queued", message="已进入下载队列，等待空闲下载通道…")
+    with _DOWNLOAD_SLOTS:
+        _run_download_active(download_id, token, music_dir, paths, config)
+
+
+def _run_download_active(download_id: str, token: str, music_dir: str, paths, config) -> None:
     entry = REGISTRY.get(token)
     if not entry:
         _set_download(download_id, status="error", message="曲目已过期，请重新搜索")
@@ -734,10 +767,9 @@ def run_download(download_id: str, token: str, music_dir: str, paths, config) ->
             except Exception:
                 pass
             _set_download(download_id, status="done", downloaded=done, total=total or done, speed=0, name=filename.name, path=str(filename), directory=str(directory))
-            # 下载完成后自动扫描入库，不阻塞下载线程返回。
+            # 连续下载时合并成一次扫描，避免反复扫描整库拖慢甚至卡死机器。
             try:
-                from . import jobs
-                jobs.start_scan(config, paths, full=False)
+                _schedule_scan(config, paths)
             except Exception:
                 pass
     except Exception as exc:

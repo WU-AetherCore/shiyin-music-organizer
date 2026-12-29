@@ -164,6 +164,15 @@ EOF
   systemctl enable --now music-organizer.service
   ok "systemd 服务已启动：music-organizer.service"
 
+  # 允许服务用户在网页里安全卸载 U 盘 / 移动硬盘（通过 UDisks，不使用 sudo）。
+  if [[ -d /etc/polkit-1/rules.d && -f "$SRC_DIR/systemd/50-morg-storage.rules" ]]; then
+    sed "s/__MORG_USER__/${SERVICE_USER}/g" "$SRC_DIR/systemd/50-morg-storage.rules" > /etc/polkit-1/rules.d/50-morg-storage.rules
+    chmod 0644 /etc/polkit-1/rules.d/50-morg-storage.rules
+    ok "已安装安全弹出授权规则：/etc/polkit-1/rules.d/50-morg-storage.rules"
+  else
+    warn "未找到 polkit，网页里的“安全弹出”可能提示系统未授权"
+  fi
+
   # ---------------------------------------------------------------------
   # 权限守护：1Panel/SMB 以 root 复制进来的新歌，自动归还给服务用户
   # ---------------------------------------------------------------------

@@ -162,7 +162,16 @@ const state = {
     path: '', root: '', breadcrumbs: [], entries: [], disk: {},
     loading: false, error: '', q: '', sort: 'name', selected: new Set(),
     original: null, historyCount: 0, plan: null, dirs: [], seq: 0, searchTimer: null,
+    transferDraft: null,
   },
+  storage: {
+    devices: [], scanned: false, scanning: false, path: '', q: '', sort: 'name',
+    entries: [], breadcrumbs: [], disk: {}, selected: new Set(),
+    loading: false, clipboard: null, seq: 0, searchTimer: null,
+    ejecting: new Set(), mounting: new Set(), picker: null,
+  },
+  transfers: [], transferTimers: new Map(), transferDismissTimers: new Map(),
+  storageExportDraft: null,
   autoFixed: new Set(),
   lrcStats: null,
   lrcLoading: false,
@@ -266,9 +275,9 @@ function toast(message, type = 'ok', ms = 3600) {
   }, ms);
 }
 
-function openModal(html, { wide = false, closable = true, above = false } = {}) {
+function openModal(html, { wide = false, closable = true, above = false, className = '' } = {}) {
   const root = $('#modalRoot');
-  root.innerHTML = `<div class="modal ${wide ? 'modal-lg' : ''}" role="dialog" aria-modal="true">${html}</div>`;
+  root.innerHTML = `<div class="modal ${wide ? 'modal-lg' : ''} ${className}" role="dialog" aria-modal="true">${html}</div>`;
   root.dataset.closable = closable ? '1' : '0';
   root.classList.toggle('above', above);
   root.classList.add('open');
@@ -1481,7 +1490,7 @@ async function sourceResolveLocal(token) {
   const s = sourceStore();
   const item = s.items.find((row) => row.token === token);
   if (!item) return;
-  for (let attempt = 0; attempt < 25; attempt += 1) {
+  for (let attempt = 0; attempt < 90; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     try {
       const data = await api(`/api/source/local?token=${encodeURIComponent(token)}`);
@@ -1862,7 +1871,10 @@ function renderFiles() {
         <button class="btn btn-ghost btn-sm" data-action="file-repair">一键修复</button>
         <button class="btn btn-ghost btn-sm" data-action="file-history">${ICONS.clock}<span>历史</span></button>
         <button class="btn btn-ghost btn-sm" data-action="file-restore-original">${ICONS.shield}<span>恢复原始</span></button>
+        <button class="btn btn-ghost btn-sm" data-action="storage-scan">扫描外接存储</button>
       </div>
+
+      <div id="storageDevices"></div>
 
       <div class="files-root">
         <span class="files-root-icon">${ICONS.folder}</span>
@@ -1905,6 +1917,7 @@ function renderFiles() {
         <span>历史：${f.historyCount || 0} 次</span>
       </div>
     </div>`;
+  renderStorageDevices();
 }
 
 async function loadFiles() {
@@ -1947,6 +1960,704 @@ async function loadFiles() {
       const input = $('#fileSearch');
       if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
     }
+  }
+}
+
+/* ---------- 外接存储 ---------- */
+async function storageScan(showToast = true) {
+  const st = state.storage;
+  st.scanning = true;
+  renderStorageDevices();
+  try {
+    const data = await api('/api/storage/devices');
+    st.devices = data.devices || [];
+    st.scanned = true;
+    if (showToast) {
+      const mounted = st.devices.filter((item) => item.mounted !== false).length;
+      const ejected = st.devices.length - mounted;
+      if (!st.devices.length) toast('未检测到外接存储设备', 'err');
+      else if (!mounted) toast(`发现 ${ejected} 个已安全弹出的设备，可点击“重新挂载”恢复`, 'ok', 5000);
+      else toast(`发现 ${mounted} 个可用外接存储${ejected ? `，另有 ${ejected} 个已弹出` : ''}`, 'ok');
+    }
+  } catch (err) {
+    st.scanned = true;
+    st.devices = [];
+    if (showToast) toast(err.message, 'err');
+  } finally {
+    st.scanning = false;
+    renderStorageDevices();
+  }
+  return st.devices;
+}
+
+function renderStorageDevices() {
+  const box = $('#storageDevices');
+  if (!box) return;
+  const st = state.storage;
+  if (!st.scanned && !st.devices.length && !st.scanning) { box.innerHTML = ''; return; }
+  if (!st.devices.length && st.scanning) {
+    box.innerHTML = `<div class="storage-empty card card-pad"><b>正在扫描外接存储设备…</b><span>正在检查已挂载的 U 盘和移动硬盘。</span></div>`;
+    return;
+  }
+  if (!st.devices.length) {
+    box.innerHTML = `<div class="storage-empty card card-pad"><b>未检测到外接存储设备</b><span>请插入 U 盘 / 移动硬盘后点击“扫描外接存储”。已安全弹出但仍连接着的设备，重新扫描后会出现“重新挂载”。</span><button class="btn btn-ghost btn-sm" data-action="storage-scan">重新扫描</button></div>`;
+    return;
+  }
+  const mountedCount = st.devices.filter((device) => device.mounted !== false).length;
+  const ejectedCount = st.devices.length - mountedCount;
+  const summary = ejectedCount
+    ? (mountedCount ? `${mountedCount} 个可用 · ${ejectedCount} 个已弹出` : `${ejectedCount} 个已安全弹出`)
+    : `${mountedCount} 个设备`;
+  const cards = st.devices.map((device) => {
+    const isMounted = device.mounted !== false;
+    const label = storageDeviceLabel(device);
+    if (!isMounted) {
+      const mounting = st.mounting.has(device.device || '');
+      return `<div class="storage-device-card ejected">
+        <span class="storage-device-icon">${ICONS.folder}</span>
+        <div class="storage-device-main">
+          <b>${esc(label)}</b>
+          <small>${esc(device.device || '')}${device.filesystem ? ` · ${esc(device.filesystem)}` : ''}</small>
+          <small>已安全弹出 · 尚未挂载${device.size ? ` · ${fmtSize(device.size)}` : ''}</small>
+        </div>
+        <div class="storage-device-btns">
+          <button class="btn btn-primary btn-sm" data-action="storage-mount" data-device="${esc(device.device || '')}" ${mounting ? 'disabled' : ''}>${mounting ? '挂载中…' : '重新挂载'}</button>
+        </div>
+      </div>`;
+    }
+    const ejecting = st.ejecting.has(device.path);
+    return `<div class="storage-device-card">
+      <span class="storage-device-icon">${ICONS.folder}</span>
+      <div class="storage-device-main">
+        <b>${esc(label)}</b>
+        <small>${esc(device.path)}</small>
+        <small>剩余 ${fmtSize(device.free)} / 共 ${fmtSize(device.size)}</small>
+      </div>
+      <div class="storage-device-btns">
+        <button class="btn btn-primary btn-sm" data-action="storage-open" data-path="${esc(device.path)}">打开</button>
+        <button class="btn btn-soft btn-sm" data-action="storage-export" data-path="${esc(device.path)}">复制到外接存储</button>
+        ${device.can_eject ? `<button class="btn btn-safe btn-sm" data-action="storage-eject" data-path="${esc(device.path)}" ${ejecting ? 'disabled' : ''}>${ejecting ? '弹出中…' : '安全弹出'}</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+  box.innerHTML = `<div class="storage-devices-head"><span>外接存储 · ${summary}</span><span class="spacer"></span><button class="btn btn-ghost btn-sm" data-action="storage-scan">${st.scanning ? '扫描中…' : '重新扫描'}</button></div>
+    <div class="storage-device-list">${cards}</div>`;
+}
+
+async function storageEject(path) {
+  const st = state.storage;
+  const device = st.devices.find((item) => item.path === path);
+  if (!device) return;
+  const label = device.label || device.name || path;
+  const ok = await confirmDialog(
+    '安全弹出存储设备？',
+    `将先同步缓存，再安全卸载“${label}”。成功后设备会从列表消失，可以拔出；如果有传输任务或文件正在占用，会提示失败并保留设备。`,
+    '安全弹出'
+  );
+  if (!ok) return;
+  st.ejecting.add(path);
+  renderStorageDevices();
+  try {
+    await api('/api/storage/eject', { method: 'POST', body: { path } });
+    st.devices = st.devices.filter((item) => item.path !== path);
+    const prefix = `${path}/`;
+    const prefixWin = `${path}\\`;
+    if (st.path === path || String(st.path).startsWith(prefix) || String(st.path).startsWith(prefixWin)) {
+      st.path = '';
+      st.entries = [];
+      st.breadcrumbs = [];
+      st.selected.clear();
+      st.clipboard = null;
+    }
+    if ($('#storageBrowser')) closeModal();
+    toast(`“${label}”已安全卸载。可拔出设备；若仍插着，重新扫描后点“重新挂载”即可恢复。`, 'ok', 5500);
+  } catch (err) {
+    toast(err.message, 'err', 5500);
+  } finally {
+    st.ejecting.delete(path);
+    renderStorageDevices();
+  }
+}
+
+async function storageMount(devicePath) {
+  const st = state.storage;
+  const device = st.devices.find((item) => item.device === devicePath && item.mounted === false);
+  if (!device) return;
+  const label = device.label || device.name || devicePath;
+  st.mounting.add(devicePath);
+  renderStorageDevices();
+  try {
+    const data = await api('/api/storage/mount', { method: 'POST', body: { device: devicePath } });
+    if (Array.isArray(data.devices)) {
+      st.devices = data.devices;
+      st.scanned = true;
+    } else {
+      await storageScan(false);
+    }
+    toast(`“${label}”已重新挂载，可以继续使用。`, 'ok', 4000);
+  } catch (err) {
+    toast(err.message, 'err', 5500);
+  } finally {
+    st.mounting.delete(devicePath);
+    renderStorageDevices();
+  }
+}
+
+function storageSelectedPaths() {
+  return [...state.storage.selected];
+}
+
+function storageBrowserHtml() {
+  const st = state.storage;
+  const device = st.devices.find((item) => st.path === item.path || String(st.path).startsWith(`${item.path}/`) || String(st.path).startsWith(`${item.path}\\`)) || st.devices[0];
+  const crumbs = (st.breadcrumbs || []).map((crumb, index, list) => {
+    const current = index === list.length - 1;
+    return `${index ? '<span class="files-crumb-sep">/</span>' : ''}<button class="files-crumb ${current ? 'current' : ''}" data-action="storage-open" data-path="${esc(crumb.path)}">${esc(crumb.name)}</button>`;
+  }).join('');
+  const selected = st.selected.size;
+  const clipboard = st.clipboard;
+  const rows = (st.entries || []).map((entry) => `<div class="file-row storage-row ${st.selected.has(entry.path) ? 'selected' : ''}">
+    <div class="file-check"><input type="checkbox" data-storage-select="${esc(entry.path)}" ${st.selected.has(entry.path) ? 'checked' : ''} aria-label="选择 ${esc(entry.name)}"></div>
+    <div class="file-main"><span class="file-ic ${entry.kind}">${FILE_ICONS[entry.kind] || FILE_ICONS.other}</span><div style="min-width:0">
+      <button class="file-name" data-action="${entry.is_dir ? 'storage-open' : 'storage-download'}" data-path="${esc(entry.path)}" title="${esc(entry.name)}">${esc(entry.name)}</button>
+      <div class="file-sub">${entry.is_dir ? '文件夹' : (entry.ext || '文件')}${entry.writable === false ? ' · 只读' : ''}</div>
+    </div></div>
+    <div class="file-col file-col-kind">${entry.is_dir ? '文件夹' : fileLabel(entry.kind)}</div>
+    <div class="file-size file-col-size">${entry.is_dir ? '—' : fmtSize(entry.size)}</div>
+    <div class="file-col file-col-modified">${entry.modified ? relativeTime(entry.modified) : ''}</div>
+    <div class="file-actions">
+      ${entry.is_dir ? `<button class="file-mini" data-action="storage-open" data-path="${esc(entry.path)}">打开</button>` : ''}
+      ${!entry.is_dir ? `<button class="file-mini" data-action="storage-download" data-path="${esc(entry.path)}">下载</button>` : ''}
+      <button class="file-mini" data-action="storage-rename" data-path="${esc(entry.path)}" data-name="${esc(entry.name)}">改名</button>
+      <button class="file-mini danger" data-action="storage-delete-one" data-path="${esc(entry.path)}">删除</button>
+    </div>
+  </div>`).join('');
+  return `<div id="storageBrowser" class="storage-browser">
+    <div class="modal-head"><div><div class="modal-title">${esc(device ? (device.label || device.name) : '外接存储')}</div><div class="modal-sub">${esc(st.path || '')}</div></div><button class="icon-btn modal-close" data-action="close-modal">${ICONS.close}</button></div>
+    <div class="modal-body storage-body">
+      <div class="storage-toolbar">
+        <div class="files-breadcrumbs">${crumbs}</div><span class="spacer"></span>
+        <button class="btn btn-ghost btn-sm" data-action="storage-up">上一级</button>
+        <button class="btn btn-ghost btn-sm" data-action="storage-refresh">刷新</button>
+        <button class="btn btn-ghost btn-sm" data-action="storage-mkdir">新建文件夹</button>
+        <button class="btn btn-ghost btn-sm" data-action="storage-copy" ${selected ? '' : 'disabled'}>复制</button>
+        <button class="btn btn-ghost btn-sm" data-action="storage-cut" ${selected ? '' : 'disabled'}>剪切</button>
+        <button class="btn btn-ghost btn-sm" data-action="storage-paste" ${clipboard && clipboard.paths.length ? '' : 'disabled'}>粘贴${clipboard && clipboard.paths.length ? `（${clipboard.paths.length}）` : ''}</button>
+        <button class="btn btn-ghost btn-sm" data-action="storage-import">导入到音乐库</button>
+        <button class="btn btn-danger btn-sm" data-action="storage-delete-selected" ${selected ? '' : 'disabled'}>删除选中</button>
+      </div>
+      <div class="storage-meta"><span>已选 ${selected} 项 · 当前 ${st.entries.length} 项</span><span>剩余 ${fmtSize(st.disk?.free || 0)} / 共 ${fmtSize(st.disk?.total || 0)}</span><span class="spacer"></span><input class="input files-search" id="storageSearch" value="${esc(st.q)}" placeholder="搜索当前文件夹"><select class="select files-select" id="storageSort"><option value="name" ${st.sort === 'name' ? 'selected' : ''}>名称</option><option value="modified" ${st.sort === 'modified' ? 'selected' : ''}>修改时间</option><option value="size" ${st.sort === 'size' ? 'selected' : ''}>大小</option><option value="type" ${st.sort === 'type' ? 'selected' : ''}>类型</option></select></div>
+      <div class="storage-list">
+        <div class="files-list-head"><div class="file-check"><input type="checkbox" id="storageSelectAll" ${st.entries.length && selected === st.entries.length ? 'checked' : ''} aria-label="全选"></div><div>名称</div><div class="file-col-kind">类型</div><div class="file-col-size">大小</div><div class="file-col-modified">修改时间</div><div style="text-align:right">操作</div></div>
+        ${st.loading ? '<div class="storage-loading">正在读取存储设备…</div>' : (rows || '<div class="empty-note">这个文件夹是空的</div>')}
+      </div>
+    </div>
+    <div class="modal-foot"><span class="modal-note">外接存储直接操作 U 盘文件；删除是永久删除，不进入应用回收站。复制/剪切后可进入目标文件夹点“粘贴”。</span><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">关闭</button></div></div>`;
+}
+
+function renderStorageBrowser() {
+  if (!$('#storageBrowser')) return;
+  const scroll = $('.storage-body')?.scrollTop || 0;
+  openModal(storageBrowserHtml(), { className: 'modal-xl' });
+  const body = $('.storage-body');
+  if (body) body.scrollTop = scroll;
+}
+
+async function loadStorageDir(path, { quiet = false } = {}) {
+  const st = state.storage;
+  if (!st.path && !path) path = st.devices[0]?.path || '';
+  if (path !== undefined) st.path = path || st.path;
+  const seq = ++st.seq;
+  const keepSearch = document.activeElement && document.activeElement.id === 'storageSearch';
+  st.loading = true;
+  if (!keepSearch) renderStorageBrowser();
+  try {
+    const params = new URLSearchParams({ path: st.path || '', q: st.q || '', sort: st.sort || 'name' });
+    const data = await api(`/api/storage/list?${params.toString()}`);
+    if (seq !== st.seq) return;
+    st.path = data.path || st.path;
+    st.entries = data.entries || [];
+    st.breadcrumbs = data.breadcrumbs || [];
+    st.disk = data.disk || {};
+    const existing = new Set(st.entries.map((item) => item.path));
+    st.selected = new Set([...st.selected].filter((item) => existing.has(item)));
+  } catch (err) {
+    if (seq === st.seq && !quiet) toast(err.message, 'err');
+  } finally {
+    if (seq === st.seq) st.loading = false;
+  }
+  if ($('#storageBrowser')) renderStorageBrowser();
+  if (keepSearch) {
+    const input = $('#storageSearch');
+    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+  }
+}
+
+function openStorageBrowser(path) {
+  const st = state.storage;
+  st.path = path;
+  st.q = '';
+  st.selected = new Set();
+  st.entries = [];
+  st.disk = {};
+  openModal(storageBrowserHtml(), { className: 'modal-xl' });
+  return loadStorageDir(path);
+}
+
+async function storageDeletePaths(paths) {
+  if (!paths.length) return;
+  const ok = await confirmDialog('永久删除外接存储文件？', `将永久删除 ${paths.length} 项，不会进入应用回收站，无法恢复。`, '永久删除');
+  if (!ok) {
+    await reopenStorageBrowser();
+    return;
+  }
+  try {
+    await api('/api/storage/delete', { method: 'POST', body: { paths } });
+    state.storage.selected.clear();
+    toast('已永久删除', 'ok');
+    await reopenStorageBrowser();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function reopenStorageBrowser() {
+  if (!$('#storageBrowser')) openModal(storageBrowserHtml(), { className: 'modal-xl' });
+  return loadStorageDir(state.storage.path, { quiet: true });
+}
+
+function storageSetClipboard(mode) {
+  const st = state.storage;
+  const paths = storageSelectedPaths();
+  if (!paths.length) { toast('请先选择文件或文件夹', 'err'); return; }
+  st.clipboard = { mode, paths };
+  toast(mode === 'copy' ? `已复制 ${paths.length} 项，进入目标文件夹后粘贴` : `已剪切 ${paths.length} 项，进入目标文件夹后粘贴`, 'ok', 3000);
+  renderStorageBrowser();
+}
+
+async function storagePaste() {
+  const st = state.storage;
+  const clip = st.clipboard;
+  if (!clip || !clip.paths.length) return;
+  const result = await startStorageTransfer({
+    sources: clip.paths.map((path) => ({ scope: 'external', path })),
+    dest_scope: 'external', dest_path: st.path, strategy: 'rename', mode: clip.mode,
+  }, clip.mode === 'cut' ? '移动外接存储文件' : '复制外接存储文件');
+  if (result) st.clipboard = null;
+  renderStorageBrowser();
+}
+
+function storageNamePrompt(title, value, kind, path) {
+  openModal(`<div class="modal-head"><div><div class="modal-title">${esc(title)}</div></div><button class="icon-btn modal-close" data-action="storage-name-cancel">${ICONS.close}</button></div>
+    <div class="modal-body"><label class="field"><span>名称</span><input class="input" id="storageNameInput" value="${esc(value || '')}" autofocus></label></div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="storage-name-cancel">取消</button><button class="btn btn-primary" data-action="storage-name-submit" data-kind="${esc(kind)}" data-path="${esc(path || '')}">保存</button></div>`);
+  setTimeout(() => { const input = $('#storageNameInput'); if (input) { input.focus(); input.select(); } }, 30);
+}
+
+async function storageNameSubmit(kind, path) {
+  const name = ($('#storageNameInput')?.value || '').trim();
+  if (!name) { toast('请输入名称', 'err'); return; }
+  try {
+    if (kind === 'mkdir') await api('/api/storage/mkdir', { method: 'POST', body: { path: state.storage.path, name } });
+    else await api('/api/storage/rename', { method: 'POST', body: { path, name } });
+    closeModal();
+    await reopenStorageBrowser();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function storageImportModal() {
+  const st = state.storage;
+  const selected = storageSelectedPaths();
+  try {
+    const dirs = (await api('/api/files/dirs')).dirs || [];
+    const options = dirs.map((item) => `<option value="${esc(item.path)}">${esc(item.name)}</option>`).join('');
+    openModal(`<div class="modal-head"><div><div class="modal-title">导入到音乐库</div><div class="modal-sub">把外接存储里的音频复制到当前曲库</div></div><button class="icon-btn modal-close" data-action="storage-import-cancel">${ICONS.close}</button></div>
+      <div class="modal-body storage-transfer-modal">
+        <label class="field"><span>导入来源</span><select class="select" id="storageImportSource"><option value="current" ${selected.length ? '' : 'selected'}>当前文件夹（${esc(st.path.split(/[\\/]/).pop() || st.path)}）</option>${selected.length ? `<option value="selected" selected>已选择的 ${selected.length} 项</option>` : ''}</select></label>
+        <label class="field"><span>放入音乐库文件夹</span><select class="select" id="storageImportDest">${options}</select></label>
+        <label class="field"><span>遇到重复内容</span><select class="select" id="storageImportStrategy"><option value="skip">智能跳过重复歌曲（推荐）</option><option value="rename">保留两份，自动改名</option><option value="overwrite">覆盖已有文件</option></select></label>
+        <label class="checkline" style="margin-top:10px"><input type="checkbox" id="storageImportAudioOnly"> 只导入音频、歌词和封面，忽略其他文件</label>
+        <p class="modal-note" style="margin-top:12px">按歌名和文件大小判断重复歌曲；导入完成后会自动扫描曲库。</p>
+      </div>
+      <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="storage-import-cancel">取消</button><button class="btn btn-primary" data-action="storage-import-submit">开始导入</button></div>`, { wide: false });
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function storageImportSubmit() {
+  const st = state.storage;
+  const selected = storageSelectedPaths();
+  const mode = $('#storageImportSource')?.value || 'current';
+  const dest = $('#storageImportDest')?.value || '';
+  const strategy = $('#storageImportStrategy')?.value || 'skip';
+  const audioOnly = Boolean($('#storageImportAudioOnly')?.checked);
+  const sources = mode === 'selected' && selected.length ? selected.map((path) => ({ scope: 'external', path })) : [{ scope: 'external', path: st.path }];
+  const result = await startStorageTransfer({ sources, dest_scope: 'local', dest_path: dest, strategy, mode: 'copy', audio_only: audioOnly }, '导入音频到音乐库');
+  if (result) closeModal();
+}
+
+function storageDeviceLabel(device) {
+  return device.label || device.name || device.path || '外接存储';
+}
+
+function storageRelativeTarget(devicePath, targetPath) {
+  if (!targetPath || targetPath === devicePath) return '设备根目录';
+  const base = String(devicePath).replace(/[\\/]+$/, '');
+  const separator = String(targetPath).startsWith(`${base}\\`) ? '\\' : '/';
+  const prefix = `${base}${separator}`;
+  if (String(targetPath).startsWith(prefix)) return String(targetPath).slice(prefix.length) || '设备根目录';
+  return String(targetPath);
+}
+
+function storageDefaultTarget(devicePath) {
+  return `${String(devicePath).replace(/[\\/]+$/, '')}/音乐`;
+}
+
+async function storageExportModal(devicePath = '') {
+  const devices = (state.storage.devices || []).filter((item) => item.mounted !== false);
+  if (!devices.length) {
+    toast('没有已挂载的外接存储设备，请先重新挂载或插入设备', 'err');
+    return;
+  }
+  await loadDirChoices();
+  const selected = fileSelectedPaths();
+  const device = devices.find((item) => item.path === devicePath) || devices[0];
+  state.storageExportDraft = {
+    sourceMode: selected.length ? 'selected' : 'current',
+    localFolder: '',
+    devicePath: device.path,
+    targetPath: storageDefaultTarget(device.path),
+    strategy: 'skip',
+    audioOnly: false,
+  };
+  renderStorageExportModal();
+}
+
+function renderStorageExportModal() {
+  const draft = state.storageExportDraft;
+  if (!draft) return;
+  const devices = (state.storage.devices || []).filter((item) => item.mounted !== false);
+  if (!devices.length) { state.storageExportDraft = null; closeModal(); return; }
+  let device = devices.find((item) => item.path === draft.devicePath);
+  if (!device) {
+    device = devices[0];
+    draft.devicePath = device.path;
+    draft.targetPath = storageDefaultTarget(device.path);
+  }
+  const selected = fileSelectedPaths();
+  if (draft.sourceMode === 'selected' && !selected.length) draft.sourceMode = 'current';
+  const options = devices.map((item) => `<option value="${esc(item.path)}" ${item.path === draft.devicePath ? 'selected' : ''}>${esc(storageDeviceLabel(item))}（剩余 ${fmtSize(item.free)}）</option>`).join('');
+  const folderOptions = dirOptionsHtml(draft.localFolder || '', '音乐库根目录');
+  const sourceHint = storageExportSourceHintText(draft);
+  openModal(`<div class="modal-head"><div><div class="modal-title">复制到外接存储</div><div class="modal-sub">从本地音乐目录复制到 U 盘 / 移动硬盘</div></div><button class="icon-btn modal-close" data-action="close-modal">${ICONS.close}</button></div>
+    <div class="modal-body storage-transfer-modal storage-export-modal">
+      <label class="field"><span>复制范围</span><select class="select" id="storageExportSource"><option value="whole" ${draft.sourceMode === 'whole' ? 'selected' : ''}>整个音乐库</option><option value="current" ${draft.sourceMode === 'current' ? 'selected' : ''}>当前文件夹</option><option value="selected" ${draft.sourceMode === 'selected' ? 'selected' : ''} ${selected.length ? '' : 'disabled'}>已选择的 ${selected.length} 项${selected.length ? '' : '（请先在文件列表勾选）'}</option><option value="folder" ${draft.sourceMode === 'folder' ? 'selected' : ''}>选择音乐库文件夹…</option></select></label>
+      <label class="field" id="storageExportLocalFolderWrap" style="${draft.sourceMode === 'folder' ? '' : 'display:none'}"><span>选择音乐库文件夹</span><select class="select" id="storageExportLocalFolder">${folderOptions}</select></label>
+      <p class="modal-note storage-source-hint" id="storageExportSourceHint">${esc(sourceHint)}</p>
+      <label class="field"><span>目标设备</span><select class="select" id="storageExportDevice">${options}</select></label>
+      <label class="field"><span>目标文件夹</span>
+        <div class="storage-target-field">
+          <div class="storage-target-path" id="storageExportTargetLabel" title="${esc(draft.targetPath)}">${esc(storageRelativeTarget(draft.devicePath, draft.targetPath))}</div>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="storage-export-pick">选择文件夹</button>
+        </div>
+      </label>
+      <p class="modal-note storage-target-note">默认“音乐”不存在会自动创建；也可以选择现有目录或新建文件夹。</p>
+      <label class="field"><span>遇到重复内容</span><select class="select" id="storageExportStrategy"><option value="skip" ${draft.strategy === 'skip' ? 'selected' : ''}>智能跳过重复歌曲（推荐）</option><option value="rename" ${draft.strategy === 'rename' ? 'selected' : ''}>保留两份，自动改名</option><option value="overwrite" ${draft.strategy === 'overwrite' ? 'selected' : ''}>覆盖已有文件</option></select></label>
+      <label class="checkline" style="margin-top:10px"><input type="checkbox" id="storageExportAudioOnly" ${draft.audioOnly ? 'checked' : ''}> 只复制音频、歌词和封面，忽略其他文件</label>
+      <p class="modal-note" style="margin-top:12px">文件夹会保留目录结构；复制期间可以继续使用其他页面。</p>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">取消</button><button class="btn btn-primary" data-action="storage-export-submit">开始复制</button></div>`, { className: 'modal-export' });
+}
+
+function storageExportSourceHintText(draft) {
+  if (!draft) return '';
+  if (draft.sourceMode === 'folder') return '将复制所选音乐库文件夹及其全部内容。单首歌或多个文件可先在文件列表勾选，再选择“已选择的项目”。';
+  if (draft.sourceMode === 'whole') return '将复制整个音乐库中的全部内容。单首歌或多个文件可先在文件列表勾选，再选择“已选择的项目”。';
+  if (draft.sourceMode === 'current') return '将复制当前文件夹及其全部内容。单首歌或多个文件可先在文件列表勾选，再选择“已选择的项目”。';
+  const selected = fileSelectedPaths();
+  if (!selected.length) return '还没有勾选文件，请先关闭弹窗，在文件列表勾选要复制的项目。';
+  const names = selected.map((path) => String(path).split(/[\\/]/).pop() || path);
+  return `已勾选 ${selected.length} 项：${names.slice(0, 3).join('、')}${names.length > 3 ? ' 等' : ''}。`;
+}
+
+function storageReadExportForm() {
+  const draft = state.storageExportDraft;
+  if (!draft) return null;
+  const source = $('#storageExportSource')?.value;
+  if (source) draft.sourceMode = source;
+  const device = $('#storageExportDevice')?.value;
+  if (device) draft.devicePath = device;
+  const folder = $('#storageExportLocalFolder');
+  if (folder) draft.localFolder = folder.value || '';
+  const strategy = $('#storageExportStrategy')?.value;
+  if (strategy) draft.strategy = strategy;
+  draft.audioOnly = Boolean($('#storageExportAudioOnly')?.checked);
+  return draft;
+}
+
+async function storagePickTargetOpen() {
+  const draft = storageReadExportForm();
+  if (!draft) return;
+  const device = (state.storage.devices || []).find((item) => item.path === draft.devicePath && item.mounted !== false);
+  if (!device) { toast('目标设备已不在扫描结果中', 'err'); return; }
+  await openStorageFolderPicker(device, 'export');
+}
+
+async function openStorageFolderPicker(device, returnTo = 'export') {
+  state.storage.picker = {
+    devicePath: device.path,
+    deviceLabel: storageDeviceLabel(device),
+    returnTo,
+    path: device.path,
+    breadcrumbs: [],
+    entries: [],
+    loading: true,
+    seq: 0,
+  };
+  renderStoragePicker();
+  await loadStoragePickerDir(device.path);
+}
+
+function storagePickerHtml() {
+  const picker = state.storage.picker;
+  if (!picker) return '';
+  const crumbs = (picker.breadcrumbs || []).map((crumb, index, list) => {
+    const current = index === list.length - 1;
+    return `${index ? '<span class="files-crumb-sep">/</span>' : ''}<button class="files-crumb ${current ? 'current' : ''}" data-action="storage-picker-open" data-path="${esc(crumb.path)}">${esc(crumb.name)}</button>`;
+  }).join('');
+  const rows = (picker.entries || []).filter((entry) => entry.is_dir).map((entry) => `<button class="storage-picker-row" data-action="storage-picker-open" data-path="${esc(entry.path)}">
+    <span class="file-ic folder">${FILE_ICONS.folder}</span>
+    <span class="storage-picker-name">${esc(entry.name)}</span>
+    <span class="storage-picker-go">进入 ›</span>
+  </button>`).join('');
+  return `<div class="storage-picker">
+    <div class="modal-head"><div><div class="modal-title">选择目标文件夹</div><div class="modal-sub">${esc(picker.deviceLabel)} · ${esc(picker.path)}</div></div><button class="icon-btn modal-close" data-action="storage-picker-cancel">${ICONS.close}</button></div>
+    <div class="modal-body storage-picker-body">
+      <div class="storage-toolbar">
+        <div class="files-breadcrumbs">${crumbs}</div><span class="spacer"></span>
+        <button class="btn btn-ghost btn-sm" data-action="storage-picker-up" ${(picker.breadcrumbs || []).length > 1 ? '' : 'disabled'}>上一级</button>
+        <button class="btn btn-ghost btn-sm" data-action="storage-picker-refresh">刷新</button>
+      </div>
+      ${picker.loading ? '' : `<div class="storage-picker-new">
+        <input class="input" id="storagePickerName" placeholder="新建文件夹名称">
+        <button class="btn btn-primary btn-sm" data-action="storage-picker-mkdir">新建并进入</button>
+      </div>`}
+      <div class="storage-picker-list">
+        ${picker.loading ? '<div class="storage-loading">正在读取文件夹…</div>' : (rows || '<div class="empty-note">这里没有子文件夹，可以直接选择当前文件夹。</div>')}
+      </div>
+      <p class="modal-note">进入要写入的位置后，点击“选择当前文件夹”。</p>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="storage-picker-cancel">取消</button><button class="btn btn-primary" data-action="storage-picker-choose">选择当前文件夹</button></div>
+  </div>`;
+}
+
+function renderStoragePicker() {
+  if (!state.storage.picker) return;
+  openModal(storagePickerHtml(), { className: 'modal-picker' });
+}
+
+async function loadStoragePickerDir(path, { quiet = false } = {}) {
+  const picker = state.storage.picker;
+  if (!picker) return;
+  if (path !== undefined) picker.path = path || picker.path;
+  const seq = ++picker.seq;
+  picker.loading = true;
+  renderStoragePicker();
+  try {
+    const params = new URLSearchParams({ path: picker.path || '', q: '', sort: 'name' });
+    const data = await api(`/api/storage/list?${params.toString()}`);
+    if (seq !== picker.seq) return;
+    picker.path = data.path || picker.path;
+    picker.breadcrumbs = data.breadcrumbs || [];
+    picker.entries = data.entries || [];
+  } catch (err) {
+    if (seq === picker.seq && !quiet) toast(err.message, 'err');
+  } finally {
+    if (seq === picker.seq) picker.loading = false;
+  }
+  if (seq === picker.seq) renderStoragePicker();
+}
+
+async function storagePickerMkdir() {
+  const picker = state.storage.picker;
+  if (!picker) return;
+  const input = $('#storagePickerName');
+  const name = (input?.value || '').trim();
+  if (!name) { toast('请输入新建文件夹名称', 'err'); if (input) input.focus(); return; }
+  try {
+    const created = await api('/api/storage/mkdir', { method: 'POST', body: { path: picker.path, name } });
+    toast(`已新建文件夹“${created.name}”`, 'ok', 2600);
+    await loadStoragePickerDir(created.path);
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+function storagePickerChoose() {
+  const picker = state.storage.picker;
+  if (!picker) return;
+  state.storage.picker = null;
+  if (picker.returnTo === 'file-transfer') {
+    if (!state.files.transferDraft) { closeModal(); return; }
+    state.files.transferDraft.destType = 'external';
+    state.files.transferDraft.targetPath = picker.path;
+    renderFileTransferModal();
+    return;
+  }
+  if (!state.storageExportDraft) { closeModal(); return; }
+  state.storageExportDraft.targetPath = picker.path;
+  renderStorageExportModal();
+}
+
+function storagePickerCancel() {
+  const returnTo = state.storage.picker?.returnTo || 'export';
+  state.storage.picker = null;
+  if (returnTo === 'file-transfer' && state.files.transferDraft) {
+    renderFileTransferModal();
+    return;
+  }
+  if (state.storageExportDraft) renderStorageExportModal();
+  else closeModal();
+}
+
+function storagePickerUp() {
+  const picker = state.storage.picker;
+  if (!picker) return;
+  const crumbs = picker.breadcrumbs || [];
+  if (crumbs.length > 1) loadStoragePickerDir(crumbs[crumbs.length - 2].path);
+}
+
+async function storageExportSubmit() {
+  const draft = storageReadExportForm();
+  if (!draft) return;
+  const sourceMode = draft.sourceMode || 'whole';
+  let paths;
+  if (sourceMode === 'selected') paths = fileSelectedPaths();
+  else if (sourceMode === 'current') paths = [state.files.path || ''];
+  else if (sourceMode === 'folder') paths = [draft.localFolder || ''];
+  else paths = [''];
+  if (!paths.length) { toast('没有可复制的文件，请先在文件列表勾选', 'err'); return; }
+  const result = await startStorageTransfer({
+    sources: paths.map((path) => ({ scope: 'local', path })),
+    dest_scope: 'external',
+    dest_path: draft.targetPath,
+    strategy: draft.strategy || 'skip',
+    mode: 'copy',
+    audio_only: Boolean(draft.audioOnly),
+  }, '复制到外接存储');
+  if (result) {
+    closeModal();
+    state.storageExportDraft = null;
+  }
+}
+
+function ensureTransferDock() {
+  let dock = $('#transferDock');
+  if (!dock) {
+    dock = document.createElement('div');
+    dock.id = 'transferDock';
+    dock.className = 'transfer-dock';
+    document.body.appendChild(dock);
+  }
+  return dock;
+}
+
+function fmtEta(seconds) {
+  if (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0) return '计算中…';
+  const total = Math.round(Number(seconds));
+  return total >= 60 ? `${Math.floor(total / 60)} 分 ${total % 60} 秒` : `${total} 秒`;
+}
+
+function renderTransferDock() {
+  const dock = ensureTransferDock();
+  if (!state.transfers.length) {
+    dock.style.display = 'none';
+    dock.innerHTML = '';
+    document.body.classList.remove('has-transfer-dock');
+    return;
+  }
+  document.body.classList.add('has-transfer-dock');
+  dock.style.display = '';
+  const isActive = (item) => ['queued', 'running', 'starting'].includes(item.status);
+  const activeTasks = state.transfers.filter(isActive);
+  const finishedTasks = state.transfers.filter((item) => !isActive(item));
+  const visibleTasks = [...activeTasks, ...finishedTasks.slice(0, 1)].slice(0, 3);
+  dock.innerHTML = `<div class="transfer-dock-head"><b>传输任务</b><span class="spacer"></span><button class="icon-btn icon-btn-sm" data-action="transfer-dock-clear" title="收起已结束任务">${ICONS.close}</button></div>${visibleTasks.map((item) => {
+    const p = item.progress || item;
+    const percent = Number(p.percent || item.percent || (item.status === 'done' ? 100 : 0)) || 0;
+    const speed = Number(p.speed || item.speed || 0);
+    const eta = Number(p.eta ?? item.eta ?? 0);
+    const active = ['queued', 'running', 'starting'].includes(item.status);
+    const status = item.status === 'queued' ? '排队中' : item.status === 'starting' ? '准备中' : item.status === 'done_with_errors' ? '完成（有失败）' : item.status === 'done' ? '已完成' : item.status === 'error' ? '失败' : item.status === 'cancelled' ? '已取消' : active ? '传输中' : item.status || '处理中';
+    return `<div class="transfer-card ${active ? 'active' : ''}">
+      <div class="transfer-row"><b>${esc(item.label || '文件传输')}</b><span>${percent.toFixed(0)}%</span></div>
+      <div class="transfer-bar"><i style="width:${Math.min(100, Math.max(0, percent))}%"></i></div>
+      <div class="transfer-meta"><span>${fmtSize(p.done_bytes || item.done_bytes || 0)} / ${fmtSize(p.total_bytes || item.total_bytes || 0)} · 文件 ${p.done_files || 0}/${p.total_files || item.total_files || 0} · ${esc(status)}</span><span>${active ? `${fmtSize(speed)}/s · 剩余 ${fmtEta(eta)}` : (item.skipped ? `跳过 ${item.skipped} 项` : '')}</span></div>
+      ${active && (p.current || item.current) ? `<div class="transfer-current">${esc(p.current || item.current)}</div>` : ''}
+      ${item.errors && item.errors.length ? `<div class="transfer-error">失败 ${item.errors.length} 项</div>` : ''}
+    </div>`;
+  }).join('')}`;
+}
+
+function scheduleTransferDismiss(id, delay) {
+  if (!id || state.transferDismissTimers.has(id)) return;
+  const timer = setTimeout(() => {
+    state.transferDismissTimers.delete(id);
+    const index = state.transfers.findIndex((item) => item.id === id);
+    if (index >= 0) {
+      state.transfers.splice(index, 1);
+      renderTransferDock();
+    }
+  }, delay);
+  state.transferDismissTimers.set(id, timer);
+}
+
+async function pollStorageTransfer(id) {
+  if (!id) return;
+  try {
+    const data = await api(`/api/storage/transfer/${encodeURIComponent(id)}`);
+    const record = data.transfer;
+    const index = state.transfers.findIndex((item) => item.id === id);
+    const label = index >= 0 ? state.transfers[index].label : '文件传输';
+    const merged = { ...(index >= 0 ? state.transfers[index] : {}), ...record, label };
+    if (index >= 0) state.transfers[index] = merged; else state.transfers.unshift(merged);
+    renderTransferDock();
+    if (['queued', 'running', 'starting'].includes(merged.status)) {
+      const timer = setTimeout(() => pollStorageTransfer(id), 700);
+      state.transferTimers.set(id, timer);
+    } else {
+      state.transferTimers.delete(id);
+      scheduleTransferDismiss(id, merged.status === 'error' ? 9000 : (merged.status === 'done_with_errors' ? 8000 : 4500));
+      if (merged.dest?.scope === 'local' || merged.mode === 'move') {
+        loadOverview().catch(() => {});
+        if (state.route === 'files') loadFiles().catch(() => {});
+        if (state.route === 'library') loadLibrary().catch(() => {});
+      }
+      if ($('#storageBrowser')) loadStorageDir(state.storage.path, { quiet: true }).catch(() => {});
+    }
+  } catch (err) {
+    state.transferTimers.delete(id);
+    const index = state.transfers.findIndex((item) => item.id === id);
+    if (index >= 0) state.transfers[index].status = 'error';
+    renderTransferDock();
+    scheduleTransferDismiss(id, 9000);
+  }
+}
+
+async function startStorageTransfer(payload, label) {
+  try {
+    const data = await api('/api/storage/transfer', { method: 'POST', body: payload });
+    if (!data.transfer_id) {
+      toast(`没有需要传输的文件${data.plan?.skipped ? `，已跳过 ${data.plan.skipped} 项重复/其他文件` : ''}`, 'ok', 5000);
+      return data;
+    }
+    ensureTransferDock();
+    state.transfers.unshift({ id: data.transfer_id, label, status: 'queued', progress: { percent: 0, done_bytes: 0, total_bytes: data.plan?.bytes || 0, done_files: 0, total_files: data.plan?.files || 0, speed: 0, eta: 0, current: '' }, skipped: data.plan?.skipped || 0 });
+    if (state.transfers.length > 20) state.transfers.length = 20;
+    renderTransferDock();
+    toast(`已开始：${label || '文件传输'}（跳过重复 ${data.plan?.skipped || 0} 项）`, 'ok', 4000);
+    setTimeout(() => pollStorageTransfer(data.transfer_id), 250);
+    return data;
+  } catch (err) {
+    toast(err.message, 'err');
+    return null;
   }
 }
 
@@ -2016,24 +2727,134 @@ async function fileTransfer(copy) {
     const data = await api('/api/files/dirs');
     state.files.dirs = data.dirs || [];
   } catch (err) { toast(err.message, 'err'); return; }
-  const options = state.files.dirs.map((item) => `<option value="${esc(item.path)}" ${item.path === state.files.path ? 'selected' : ''}>${esc(item.name)}</option>`).join('');
+  const devices = await storageScan(false);
+  const mounted = (devices || []).filter((item) => item.mounted !== false);
+  const first = mounted[0];
+  state.files.transferDraft = {
+    copy: Boolean(copy),
+    destType: 'local',
+    destDir: state.files.path || '',
+    devicePath: first ? first.path : '',
+    targetPath: first ? storageDefaultTarget(first.path) : '',
+    strategy: 'rename',
+  };
+  renderFileTransferModal();
+}
+
+function renderFileTransferModal() {
+  const draft = state.files.transferDraft;
+  if (!draft) return;
+  const paths = fileSelectedPaths();
+  if (!paths.length) {
+    state.files.transferDraft = null;
+    closeModal();
+    toast('请先在文件列表勾选要处理的文件', 'err');
+    return;
+  }
+  const copy = Boolean(draft.copy);
+  const mounted = (state.storage.devices || []).filter((item) => item.mounted !== false);
+  let device = mounted.find((item) => item.path === draft.devicePath);
+  if (!device && mounted.length) {
+    device = mounted[0];
+    draft.devicePath = device.path;
+    draft.targetPath = storageDefaultTarget(device.path);
+  }
+  if (!device) draft.destType = 'local';
+  const canExternal = mounted.length > 0;
+  const localOptions = (state.files.dirs || []).map((item) => `<option value="${esc(item.path)}" ${item.path === draft.destDir ? 'selected' : ''}>${esc(item.name)}</option>`).join('');
+  const deviceOptions = mounted.map((item) => `<option value="${esc(item.path)}" ${item.path === draft.devicePath ? 'selected' : ''}>${esc(storageDeviceLabel(item))}（剩余 ${fmtSize(item.free)}）</option>`).join('');
+  const targetLabel = device ? storageRelativeTarget(draft.devicePath, draft.targetPath) : '';
   openModal(`
     <div class="modal-head"><div><div class="modal-title">${copy ? '复制到' : '移动到'}</div><div class="modal-sub">${paths.length} 项</div></div><button class="icon-btn modal-close" data-action="modal-cancel">${ICONS.close}</button></div>
-    <div class="modal-body">
-      <label class="field"><span>目标文件夹</span><select class="select" id="fileDest">${options}</select></label>
-      <p class="file-modal-note">目标文件夹必须在当前音乐目录内；同名文件会自动加序号，不会覆盖。</p>
+    <div class="modal-body storage-transfer-modal file-transfer-modal">
+      <label class="field"><span>目标位置</span>
+        <select class="select" id="fileDestType">
+          <option value="local" ${draft.destType === 'local' ? 'selected' : ''}>音乐库文件夹</option>
+          <option value="external" ${draft.destType === 'external' ? 'selected' : ''} ${canExternal ? '' : 'disabled'}>外接存储${canExternal ? '' : '（没有已挂载设备）'}</option>
+        </select>
+      </label>
+      <div id="fileDestLocalWrap" style="${draft.destType === 'local' ? '' : 'display:none'}">
+        <label class="field"><span>音乐库文件夹</span><select class="select" id="fileDest">${localOptions}</select></label>
+        <p class="file-modal-note">目标文件夹必须在当前音乐目录内；同名文件会自动加序号，不会覆盖。</p>
+      </div>
+      <div id="fileDestExternalWrap" style="${draft.destType === 'external' ? '' : 'display:none'}">
+        <label class="field"><span>外接存储设备</span><select class="select" id="fileDestDevice" ${canExternal ? '' : 'disabled'}>${deviceOptions}</select></label>
+        <label class="field"><span>目标文件夹</span>
+          <div class="storage-target-field">
+            <div class="storage-target-path" id="fileDestTargetLabel" title="${esc(draft.targetPath || '')}">${esc(targetLabel || '设备根目录')}</div>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="file-transfer-pick" ${canExternal ? '' : 'disabled'}>选择文件夹</button>
+          </div>
+        </label>
+        <p class="file-modal-note">默认写入“音乐”文件夹（不存在会自动创建）；也可以浏览设备目录或新建文件夹。</p>
+        <label class="field"><span>遇到重复内容</span>
+          <select class="select" id="fileDestStrategy">
+            <option value="rename" ${draft.strategy === 'rename' ? 'selected' : ''}>保留两份，自动改名（推荐）</option>
+            <option value="skip" ${draft.strategy === 'skip' ? 'selected' : ''}>智能跳过重复歌曲</option>
+            <option value="overwrite" ${draft.strategy === 'overwrite' ? 'selected' : ''}>覆盖已有文件</option>
+          </select>
+        </label>
+        <p class="file-modal-note">${copy ? '复制' : '移动'}在后台执行，可以继续浏览其他页面。</p>
+      </div>
     </div>
-    <div class="modal-foot"><div class="spacer"></div><button class="btn btn-ghost" data-action="modal-cancel">取消</button><button class="btn btn-primary" data-action="${copy ? 'file-copy-submit' : 'file-move-submit'}">${copy ? '复制' : '移动'}</button></div>`);
-  state.files.transferCopy = copy;
+    <div class="modal-foot"><div class="spacer"></div><button class="btn btn-ghost" data-action="modal-cancel">取消</button><button class="btn btn-primary" data-action="${copy ? 'file-copy-submit' : 'file-move-submit'}">${copy ? '复制' : '移动'}</button></div>`, { className: 'modal-export' });
+}
+
+function fileReadTransferForm() {
+  const draft = state.files.transferDraft;
+  if (!draft) return null;
+  const destType = $('#fileDestType')?.value;
+  if (destType) draft.destType = destType;
+  const dest = $('#fileDest');
+  if (dest) draft.destDir = dest.value || '';
+  const device = $('#fileDestDevice');
+  if (device) draft.devicePath = device.value || '';
+  const strategy = $('#fileDestStrategy');
+  if (strategy) draft.strategy = strategy.value || 'rename';
+  return draft;
+}
+
+async function filePickExternalFolder() {
+  const draft = fileReadTransferForm();
+  if (!draft || draft.destType !== 'external') return;
+  const device = (state.storage.devices || []).find((item) => item.path === draft.devicePath && item.mounted !== false);
+  if (!device) { toast('请先重新挂载或插入外接存储设备', 'err'); return; }
+  await openStorageFolderPicker(device, 'file-transfer');
 }
 
 async function fileTransferSubmit(copy) {
-  const dest = $('#fileDest')?.value || '';
+  const draft = fileReadTransferForm();
+  if (!draft) return;
   const paths = fileSelectedPaths();
+  if (!paths.length) { toast('请先选择文件', 'err'); return; }
+  if (draft.destType === 'external') {
+    if (!draft.devicePath || !draft.targetPath) { toast('请先选择外接存储设备和目标文件夹', 'err'); return; }
+    const device = (state.storage.devices || []).find((item) => item.path === draft.devicePath && item.mounted !== false);
+    if (!device) { toast('目标外接存储当前不可用，请先重新挂载或重新扫描', 'err'); return; }
+    const result = await startStorageTransfer({
+      sources: paths.map((path) => ({ scope: 'local', path })),
+      dest_scope: 'external',
+      dest_path: draft.targetPath,
+      strategy: draft.strategy || 'rename',
+      mode: copy ? 'copy' : 'move',
+      audio_only: false,
+    }, copy ? '复制到外接存储' : '移动到外接存储');
+    if (!result) return;
+    closeModal();
+    state.files.transferDraft = null;
+    state.files.selected.clear();
+    renderFiles();
+    if (state.route === 'files') loadFiles().catch(() => {});
+    return;
+  }
+  const dest = $('#fileDest')?.value || '';
   try {
     await api(copy ? '/api/files/copy' : '/api/files/move', { method: 'POST', body: { paths, dest } });
-    closeModal(); state.files.selected.clear(); toast(copy ? '复制完成' : '移动完成', 'ok');
-    await loadFiles(); loadOverview().catch(() => {});
+    closeModal();
+    state.files.transferDraft = null;
+    state.files.selected.clear();
+    toast(copy ? '复制完成' : '移动完成', 'ok');
+    await loadFiles();
+    loadOverview().catch(() => {});
   } catch (err) { toast(err.message, 'err'); }
 }
 
@@ -3056,10 +3877,10 @@ async function openTrash() {
   openModal(`
     <div class="modal-head"><div><div class="modal-title">回收站</div><div class="modal-sub">共 ${data.count || 0} 个文件 · ${fmtSize(data.size || 0)}</div></div><button class="icon-btn modal-close" data-action="close-modal">${ICONS.close}</button></div>
     <div class="modal-body">
-      <div class="trash-toolbar"><span class="modal-note">删除的歌曲先放到这里；选择后可以恢复，恢复后会自动重新扫描入库。</span><span class="spacer"></span><button class="btn btn-ghost btn-sm" data-action="trash-restore-all">全部恢复</button></div>
+      <div class="trash-toolbar"><label class="checkline"><input type="checkbox" id="trashSelectAll"> 全选当前列表</label><span class="trash-info">占用 ${fmtSize(data.size || 0)} · 共 ${data.count || 0} 个文件</span><span class="spacer"></span><button class="btn btn-ghost btn-sm" data-action="trash-restore-all">全部恢复</button><button class="btn btn-danger btn-sm" data-action="trash-delete-selected">永久删除选中</button><button class="btn btn-danger btn-sm" data-action="trash-clear">清空回收站</button></div>
       <div class="trash-list">${rows || '<div class="empty-note">回收站是空的</div>'}</div>
     </div>
-    <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">关闭</button><button class="btn btn-primary" data-action="trash-restore">恢复选中</button></div>`);
+    <div class="modal-foot"><span class="modal-note">恢复：移回原音乐目录并重新扫描入库。永久删除：立即删除，不能恢复。</span><span class="spacer"></span><button class="btn btn-ghost" data-action="close-modal">关闭</button><button class="btn btn-primary" data-action="trash-restore">恢复选中</button></div>`, { wide: true });
 }
 
 async function restoreTrash(ids) {
@@ -3079,6 +3900,32 @@ async function restoreTrash(ids) {
   } catch (err) {
     toast(err.message, 'err');
   }
+}
+
+async function permanentlyDeleteTrash(mode) {
+  let ids = [];
+  if (mode === 'selected') {
+    ids = $$('#modalRoot input[data-trash-id]:checked').map((input) => input.dataset.trashId).filter(Boolean);
+    if (!ids.length) { toast('请先选择要永久删除的文件', 'err'); return; }
+  }
+  const ok = await confirmDialog(
+    mode === 'all' ? '清空回收站？' : '永久删除选中文件？',
+    mode === 'all' ? '将永久删除回收站中的全部文件，无法恢复。' : `将永久删除选中的 ${ids.length} 个文件，无法恢复。`,
+    mode === 'all' ? '清空回收站' : '永久删除'
+  );
+  if (!ok) { await openTrash(); return; }
+  try {
+    const data = mode === 'all'
+      ? await api('/api/trash/clear', { method: 'POST', body: {} })
+      : await api('/api/trash/delete', { method: 'POST', body: { items: ids } });
+    if (data.errors && data.errors.length) {
+      toast(`已处理，仍有 ${data.errors.length} 个文件删除失败`, 'err');
+    } else {
+      toast(mode === 'all' ? `已清空 ${data.removed || 0} 个文件` : `已永久删除 ${data.removed?.length || 0} 个文件`, 'ok');
+    }
+    await openTrash();
+    loadOverview().catch(() => {});
+  } catch (err) { toast(err.message, 'err'); }
 }
 
 async function loadSettings() {
@@ -5123,6 +5970,12 @@ async function handleAction(action, el, event) {
       await restoreTrash(ids);
       break;
     }
+    case 'trash-delete-selected':
+      await permanentlyDeleteTrash('selected');
+      break;
+    case 'trash-clear':
+      await permanentlyDeleteTrash('all');
+      break;
     case 'save-settings':
       await saveSettings();
       break;
@@ -5302,6 +6155,9 @@ async function handleAction(action, el, event) {
     case 'file-move-submit':
       await fileTransferSubmit(false);
       break;
+    case 'file-transfer-pick':
+      await filePickExternalFolder();
+      break;
     case 'file-track':
       await openTrack(id);
       break;
@@ -5346,6 +6202,101 @@ async function handleAction(action, el, event) {
       break;
     case 'file-repair':
       await fileRepairLibrary();
+      break;
+    case 'storage-scan':
+      await storageScan();
+      break;
+    case 'storage-mount':
+      await storageMount(el.dataset.device || '');
+      break;
+    case 'storage-eject':
+      await storageEject(el.dataset.path || '');
+      break;
+    case 'storage-export':
+      await storageExportModal(el.dataset.path || '');
+      break;
+    case 'storage-export-pick':
+      await storagePickTargetOpen();
+      break;
+    case 'storage-picker-open':
+      await loadStoragePickerDir(el.dataset.path || '');
+      break;
+    case 'storage-picker-up':
+      storagePickerUp();
+      break;
+    case 'storage-picker-refresh':
+      if (state.storage.picker) await loadStoragePickerDir(state.storage.picker.path);
+      break;
+    case 'storage-picker-mkdir':
+      await storagePickerMkdir();
+      break;
+    case 'storage-picker-choose':
+      storagePickerChoose();
+      break;
+    case 'storage-picker-cancel':
+      storagePickerCancel();
+      break;
+    case 'storage-open':
+      await openStorageBrowser(el.dataset.path || '');
+      break;
+    case 'storage-up': {
+      const crumbs = state.storage.breadcrumbs || [];
+      if (crumbs.length > 1) await openStorageBrowser(crumbs[crumbs.length - 2].path);
+      break;
+    }
+    case 'storage-refresh':
+      await loadStorageDir(state.storage.path);
+      break;
+    case 'storage-mkdir':
+      storageNamePrompt('新建文件夹', '新建文件夹', 'mkdir', '');
+      break;
+    case 'storage-copy':
+      storageSetClipboard('copy');
+      break;
+    case 'storage-cut':
+      storageSetClipboard('cut');
+      break;
+    case 'storage-paste':
+      await storagePaste();
+      break;
+    case 'storage-import':
+      await storageImportModal();
+      break;
+    case 'storage-import-submit':
+      await storageImportSubmit();
+      break;
+    case 'storage-export-submit':
+      await storageExportSubmit();
+      break;
+    case 'storage-delete-one':
+      await storageDeletePaths([el.dataset.path || '']);
+      break;
+    case 'storage-delete-selected':
+      await storageDeletePaths(storageSelectedPaths());
+      break;
+    case 'storage-rename':
+      storageNamePrompt('重命名', el.dataset.name || '', 'rename', el.dataset.path || '');
+      break;
+    case 'storage-name-submit':
+      await storageNameSubmit(el.dataset.kind || '', el.dataset.path || '');
+      break;
+    case 'storage-name-cancel':
+    case 'storage-import-cancel':
+      await reopenStorageBrowser();
+      break;
+    case 'storage-download': {
+      const path = el.dataset.path || '';
+      const link = document.createElement('a');
+      link.href = `/api/storage/download?path=${encodeURIComponent(path)}`;
+      link.download = path.split(/[\\/]/).pop() || 'download';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      break;
+    }
+    case 'transfer-dock-clear':
+      state.transfers = state.transfers.filter((item) => ['queued', 'running', 'starting'].includes(item.status));
+      renderTransferDock();
       break;
     default:
       break;
@@ -5511,6 +6462,59 @@ function bindEvents() {
 
   document.addEventListener('change', (event) => {
     const target = event.target;
+    if (target.id === 'storageExportDevice') {
+      const draft = state.storageExportDraft;
+      if (draft) {
+        draft.devicePath = target.value;
+        draft.targetPath = storageDefaultTarget(target.value);
+        const label = $('#storageExportTargetLabel');
+        if (label) {
+          label.textContent = storageRelativeTarget(draft.devicePath, draft.targetPath);
+          label.title = draft.targetPath;
+        }
+      }
+      return;
+    }
+    if (target.id === 'storageExportSource') {
+      const draft = state.storageExportDraft;
+      if (draft) {
+        draft.sourceMode = target.value;
+        const folder = $('#storageExportLocalFolder');
+        if (folder) draft.localFolder = folder.value || '';
+        const wrap = $('#storageExportLocalFolderWrap');
+        if (wrap) wrap.style.display = target.value === 'folder' ? '' : 'none';
+        const hint = $('#storageExportSourceHint');
+        if (hint) hint.textContent = storageExportSourceHintText(draft);
+      }
+      return;
+    }
+    if (target.id === 'storageExportLocalFolder') {
+      const draft = state.storageExportDraft;
+      if (draft) draft.localFolder = target.value || '';
+      return;
+    }
+    if (target.id === 'fileDestType') {
+      const draft = state.files.transferDraft;
+      if (draft) draft.destType = target.value;
+      const localWrap = $('#fileDestLocalWrap');
+      const externalWrap = $('#fileDestExternalWrap');
+      if (localWrap) localWrap.style.display = target.value === 'local' ? '' : 'none';
+      if (externalWrap) externalWrap.style.display = target.value === 'external' ? '' : 'none';
+      return;
+    }
+    if (target.id === 'fileDestDevice') {
+      const draft = state.files.transferDraft;
+      if (draft) {
+        draft.devicePath = target.value;
+        draft.targetPath = storageDefaultTarget(target.value);
+        const label = $('#fileDestTargetLabel');
+        if (label) {
+          label.textContent = storageRelativeTarget(draft.devicePath, draft.targetPath);
+          label.title = draft.targetPath;
+        }
+      }
+      return;
+    }
     if (target.matches('[data-file-select]')) {
       const path = target.dataset.fileSelect;
       if (target.checked) state.files.selected.add(path); else state.files.selected.delete(path);
@@ -5520,6 +6524,26 @@ function bindEvents() {
     if (target.id === 'fileSelectAll') {
       state.files.selected = target.checked ? new Set(state.files.entries.map((item) => item.path)) : new Set();
       renderFiles();
+      return;
+    }
+    if (target.matches('[data-storage-select]')) {
+      const path = target.dataset.storageSelect;
+      if (target.checked) state.storage.selected.add(path); else state.storage.selected.delete(path);
+      renderStorageBrowser();
+      return;
+    }
+    if (target.id === 'storageSelectAll') {
+      state.storage.selected = target.checked ? new Set(state.storage.entries.map((item) => item.path)) : new Set();
+      renderStorageBrowser();
+      return;
+    }
+    if (target.id === 'storageSort') {
+      state.storage.sort = target.value;
+      loadStorageDir(state.storage.path);
+      return;
+    }
+    if (target.id === 'trashSelectAll') {
+      $$('#modalRoot input[data-trash-id]').forEach((input) => { input.checked = target.checked; });
       return;
     }
     if (target.id === 'fileSort') {
@@ -5619,6 +6643,12 @@ function bindEvents() {
       state.files.searchTimer = setTimeout(() => loadFiles(), 260);
       return;
     }
+    if (event.target.id === 'storageSearch') {
+      state.storage.q = event.target.value;
+      clearTimeout(state.storage.searchTimer);
+      state.storage.searchTimer = setTimeout(() => loadStorageDir(state.storage.path), 260);
+      return;
+    }
     if (event.target.id === 'volume' || event.target.id === 'npVolume') {
       const value = Number(event.target.value);
       audio.volume = value / 100;
@@ -5633,6 +6663,18 @@ function bindEvents() {
   document.addEventListener('keydown', (event) => {
     const tag = (event.target.tagName || '').toLowerCase();
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || event.target.isContentEditable;
+    if (event.target.id === 'storageNameInput' && event.key === 'Enter') {
+      event.preventDefault();
+      const button = $('#modalRoot [data-action="storage-name-submit"]');
+      if (button) button.click();
+      return;
+    }
+    if (event.target.id === 'storagePickerName' && event.key === 'Enter') {
+      event.preventDefault();
+      const button = $('#modalRoot [data-action="storage-picker-mkdir"]');
+      if (button) button.click();
+      return;
+    }
     if (event.target.id === 'folderManual' && event.key === 'Enter') {
       event.preventDefault();
       const value = event.target.value.trim();
@@ -5642,6 +6684,7 @@ function bindEvents() {
     if (event.key === 'Escape') {
       if ($('#modalRoot').classList.contains('open')) {
         if (state.confirmResolve) { resolveConfirm(false); return; }
+        if (state.storage.picker) { storagePickerCancel(); return; }
         if ($('#modalRoot').dataset.closable !== '0') closeModal();
         return;
       }
@@ -5665,7 +6708,10 @@ function bindEvents() {
 
   // 点击遮罩关闭弹窗 / 抽屉
   $('#modalRoot').addEventListener('mousedown', (event) => {
-    if (event.target === $('#modalRoot') && $('#modalRoot').dataset.closable !== '0' && !state.confirmResolve) closeModal();
+    if (event.target === $('#modalRoot') && $('#modalRoot').dataset.closable !== '0' && !state.confirmResolve) {
+      if (state.storage.picker) storagePickerCancel();
+      else closeModal();
+    }
   });
   $('#drawerBackdrop').addEventListener('click', () => { closeQueue(); closeTrack(); });
 
