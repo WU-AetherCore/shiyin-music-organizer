@@ -222,6 +222,7 @@ class TrackRegistry:
 REGISTRY = TrackRegistry()
 DOWNLOADS: Dict[str, Dict[str, Any]] = {}
 DL_LOCK = threading.Lock()
+ORIGIN_LOCK = threading.Lock()
 
 
 def _safe_name(name: str) -> str:
@@ -229,7 +230,13 @@ def _safe_name(name: str) -> str:
     return value[:120] or "track"
 
 
-def _track_payload(song_info, token: str, local_tracks: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+def _track_payload(
+    song_info,
+    token: str,
+    local_tracks: Optional[List[Dict[str, Any]]] = None,
+    source_id: str = "",
+    paths=None,
+) -> Dict[str, Any]:
     def text(value):
         return "" if value is None else str(value)
 
@@ -245,7 +252,7 @@ def _track_payload(song_info, token: str, local_tracks: Optional[List[Dict[str, 
     ext = text(getattr(song_info, "ext", "")).lower().lstrip(".")
     size = text(getattr(song_info, "file_size", ""))
     lossless = ext in {"flac", "wav", "ape", "alac"}
-    local = _local_match(title, singers, local_tracks or [])
+    local = _local_payload(song_info, title, singers, local_tracks or [], source_id, paths)
     payload = {
         "token": token,
         "source": SUPPORTED_SOURCES.get(text(getattr(song_info, "source", "")), {}).get("short", text(getattr(song_info, "source", ""))),
@@ -284,31 +291,186 @@ def _artist_matches(left: str, right: str) -> bool:
 
 
 def _local_match(title: str, singers: str, tracks: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """在当前曲库中查找同歌名、同歌手的已下载歌曲。"""
+    """严格查找本地文件：歌名、歌手、专辑、时长都要对得上，且只能有一个候选。
+
+    旧实现只比较歌名和歌手，会把同名 Live、不同专辑版本全部指向同一个文件，
+    从而出现删除一个版本却影响其他版本的问题。
+    """
+    return _local_match_strict(title, singers, tracks, "", 0)
+
+
+def _duration_seconds(value: Any) -> float:
+    if value is None:
+        return 0.0
+    if hasattr(value, "total_seconds"):
+        try:
+            return float(value.total_seconds())
+        except Exception:
+            return 0.0
+    text = str(value).strip()
+    if not text or text.upper() in {"NULL", "NONE", "NAN"}:
+        return 0.0
+    if ":" in text:
+        parts = text.split(":")
+        try:
+            total = 0.0
+            for part in parts:
+                total = total * 60 + float(part)
+            return total
+        except (TypeError, ValueError):
+            return 0.0
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _metadata_key(value: Any) -> str:
     from .textutil import normalize_key
 
+    text = str(value or "").strip()
+    if text.upper() in {"", "NULL", "NONE", "NAN"}:
+        return ""
+    return normalize_key(text)
+
+
+def _source_identity(song, source: str, title: str = "", singers: str = "") -> str:
+    album = _metadata_key(getattr(song, "album", ""))
+    title_key = _metadata_key(title or getattr(song, "song_name", ""))
+    artist_key = _metadata_key(singers or getattr(song, "singers", ""))
+    duration = _duration_seconds(
+        getattr(song, "duration_s", None) or getattr(song, "duration", None)
+    )
+    duration_key = str(int(round(duration))) if duration > 0 else ""
+    return "|".join([str(source or ""), title_key, artist_key, album, duration_key])
+
+
+def _origin_file(paths):
+    root = getattr(paths, "home", None)
+    if root is None:
+        return None
+    return Path(root) / "source-origins.json"
+
+
+def _load_origins(paths) -> Dict[str, Dict[str, Any]]:
+    target = _origin_file(paths)
+    if target is None:
+        return {}
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    except Exception:
+        return {}
+
+
+def _remember_origin(paths, source: str, song, filename: Path) -> None:
+    """记录“这个音源条目下载到了哪个本地文件”，用于精确显示与删除。"""
+    target = _origin_file(paths)
+    if target is None:
+        return
+    key = _source_identity(song, source)
+    if not key:
+        return
+    with ORIGIN_LOCK:
+        data = _load_origins(paths)
+        data[key] = {
+            "path": str(filename),
+            "source": str(source or ""),
+            "title": str(getattr(song, "song_name", "") or ""),
+            "artist": str(getattr(song, "singers", "") or ""),
+            "album": str(getattr(song, "album", "") or ""),
+            "updated": time.time(),
+        }
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, target)
+        except OSError:
+            pass
+
+
+def _local_summary(track: Dict[str, Any], title: str, singers: str) -> Dict[str, Any]:
+    return {
+        "id": track.get("id"),
+        "title": track.get("title") or title,
+        "artist": track.get("artist") or singers,
+        "album": track.get("album") or "",
+        "path": track.get("path") or "",
+        "has_lyrics": bool(track.get("has_lyrics")),
+        "has_cover": bool(track.get("has_cover")),
+    }
+
+
+def _local_match_strict(
+    title: str,
+    singers: str,
+    tracks: List[Dict[str, Any]],
+    album: str = "",
+    duration: float = 0.0,
+) -> Optional[Dict[str, Any]]:
     if not tracks:
         return None
-    song_title = normalize_key(title)
+    song_title = _metadata_key(title)
     song_artist = str(singers or "").strip()
+    song_album = _metadata_key(album)
     if not song_title:
         return None
+    # 音源没有专辑信息时无法区分同名的不同版本，宁可不显示“已下载”，
+    # 也不能把 Live、精选集或同名歌曲误绑到同一个文件。
+    if not song_album:
+        return None
+    candidates: List[Dict[str, Any]] = []
     for track in tracks:
-        local_title = normalize_key(track.get("title") or "")
-        if not local_title or local_title != song_title:
+        if _metadata_key(track.get("title") or "") != song_title:
             continue
         local_artist = str(track.get("artist") or "")
         if song_artist and local_artist and not _artist_matches(song_artist, local_artist):
             continue
-        return {
-            "id": track.get("id"),
-            "title": track.get("title") or title,
-            "artist": track.get("artist") or singers,
-            "path": track.get("path") or "",
-            "has_lyrics": bool(track.get("has_lyrics")),
-            "has_cover": bool(track.get("has_cover")),
-        }
-    return None
+        if song_artist and not local_artist:
+            continue
+        if song_album and _metadata_key(track.get("album") or "") != song_album:
+            continue
+        if duration > 0:
+            local_duration = _duration_seconds(track.get("duration"))
+            if local_duration > 0 and abs(local_duration - duration) > 3.0:
+                continue
+        candidates.append(track)
+    if len(candidates) != 1:
+        return None
+    return _local_summary(candidates[0], title, singers)
+
+
+def _local_payload(
+    song,
+    title: str,
+    singers: str,
+    tracks: List[Dict[str, Any]],
+    source_id: str = "",
+    paths=None,
+) -> Optional[Dict[str, Any]]:
+    """优先按下载记录精确绑定；没有记录时只接受唯一的严格匹配。"""
+    source = source_id or str(getattr(song, "source", "") or "")
+    record = _load_origins(paths).get(_source_identity(song, source, title, singers)) if source else None
+    if record:
+        wanted = str(record.get("path") or "")
+        if wanted:
+            same_path = [
+                track for track in tracks
+                if str(track.get("path") or "").casefold() == wanted.casefold()
+            ]
+            if len(same_path) == 1:
+                return _local_summary(same_path[0], title, singers)
+    duration = _duration_seconds(
+        getattr(song, "duration_s", None) or getattr(song, "duration", None)
+    )
+    return _local_match_strict(
+        title,
+        singers,
+        tracks,
+        str(getattr(song, "album", "") or ""),
+        duration,
+    )
 
 
 class _NullProgress:
@@ -336,7 +498,16 @@ def _safe_search(client, keyword: str, url: str, bucket: list, progress) -> None
             time.sleep(1.2)
 
 
-def _drain(buckets: list, cursors: list, source: str, seen: set, lock: threading.Lock, emit, local_tracks=None) -> int:
+def _drain(
+    buckets: list,
+    cursors: list,
+    source: str,
+    seen: set,
+    lock: threading.Lock,
+    emit,
+    local_tracks=None,
+    paths=None,
+) -> int:
     count = 0
     for index, bucket in enumerate(buckets):
         while cursors[index] < len(bucket):
@@ -349,7 +520,7 @@ def _drain(buckets: list, cursors: list, source: str, seen: set, lock: threading
                         continue
                     seen.add(identifier)
                 token = REGISTRY.add(song_info, source)
-                emit("result", _track_payload(song_info, token, local_tracks))
+                emit("result", _track_payload(song_info, token, local_tracks, source, paths))
                 count += 1
             except Exception:
                 continue
@@ -370,8 +541,10 @@ def search_stream(keyword: str, sources: Iterable[str]):
         from .paths import get_paths
 
         local_tracks = db.all_tracks(get_paths())
+        local_paths = get_paths()
     except Exception:
         local_tracks = []
+        local_paths = None
     valid = [source for source in SOURCE_ORDER if source in set(sources)]
     if not valid:
         yield 'event: done\ndata: {"count": 0}\n\n'
@@ -398,11 +571,11 @@ def search_stream(keyword: str, sources: Iterable[str]):
             cursors = [0] * len(buckets)
             count = 0
             while True:
-                count += _drain(buckets, cursors, source, seen, seen_lock, emit, local_tracks)
+                count += _drain(buckets, cursors, source, seen, seen_lock, emit, local_tracks, local_paths)
                 if not any(thread.is_alive() for thread in threads) or time.time() > deadline:
                     break
                 time.sleep(0.12)
-            count += _drain(buckets, cursors, source, seen, seen_lock, emit, local_tracks)
+            count += _drain(buckets, cursors, source, seen, seen_lock, emit, local_tracks, local_paths)
             emit("source_done", {"source": source, "count": count, "timed_out": any(thread.is_alive() for thread in threads)})
         except Exception as exc:
             emit("source_error", {"source": source, "message": str(exc)})
@@ -556,6 +729,10 @@ def run_download(download_id: str, token: str, music_dir: str, paths, config) ->
                 _attach_source_media(filename, song, entry)
             except Exception:
                 pass
+            try:
+                _remember_origin(paths, str(entry.get("source") or ""), song, filename)
+            except Exception:
+                pass
             _set_download(download_id, status="done", downloaded=done, total=total or done, speed=0, name=filename.name, path=str(filename), directory=str(directory))
             # 下载完成后自动扫描入库，不阻塞下载线程返回。
             try:
@@ -581,7 +758,19 @@ def local_match_for_token(token: str, paths=None) -> Optional[Dict[str, Any]]:
         tracks = db.all_tracks(paths or get_paths())
     except Exception:
         tracks = []
-    return _local_match(title, singers, tracks)
+    if paths is None:
+        try:
+            paths = get_paths()
+        except Exception:
+            paths = None
+    return _local_payload(
+        song,
+        title,
+        singers,
+        tracks,
+        str(entry.get("source") or ""),
+        paths,
+    )
 
 
 def start_download(token: str, music_dir: str, paths, config) -> str:

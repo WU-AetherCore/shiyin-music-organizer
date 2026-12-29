@@ -645,6 +645,17 @@ def source_download_progress(download_id: str):
     )
 
 
+@bp.get("/source/local")
+def source_local():
+    """查询当前音源条目对应的精确本地文件（下载入库后前端用它补上 track id）。"""
+    from .. import sources
+
+    token = str(request.args.get("token") or "").strip()
+    if not token:
+        raise ApiError("缺少曲目 token")
+    return jsonify({"ok": True, "local": sources.local_match_for_token(token, _paths())})
+
+
 @bp.get("/source/stream/<token>")
 def source_stream(token: str):
     import requests
@@ -965,6 +976,48 @@ def candidates(track_id: int):
         "has_cover": bool(track.get("has_cover")),
     }
     return jsonify(payload)
+
+
+@bp.post("/tracks/<int:track_id>/trash")
+def trash_track(track_id: int):
+    track = _track_or_404(track_id)
+    cfg = _cfg()
+    music_dir = cfg.music_dir
+    if not music_dir:
+        raise ApiError("尚未设置音乐目录")
+    source = Path(track["path"])
+    try:
+        relative = source.resolve().relative_to(Path(music_dir).resolve())
+    except (ValueError, OSError):
+        raise ApiError("文件不在音乐目录内")
+    if not source.is_file():
+        raise ApiError("文件不存在")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    trash_root = _paths().trash_dir / stamp
+    targets = [source]
+    for suffix in (".lrc", ".LRC", ".jpg", ".jpeg", ".png", ".JPG", ".JPEG", ".PNG"):
+        sidecar = source.with_suffix(suffix)
+        # Windows 文件系统不区分大小写，.lrc 与 .LRC 会命中同一个文件，
+        # 必须按真实路径去重，否则第二次移动会报“找不到文件”。
+        if sidecar.is_file() and all(sidecar.resolve() != item.resolve() for item in targets):
+            targets.append(sidecar)
+    moved = []
+    try:
+        for path in targets:
+            rel = path.resolve().relative_to(Path(music_dir).resolve())
+            target = trash_root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            counter = 1
+            while target.exists():
+                target = target.with_name(f"{target.stem} ({counter}){target.suffix}")
+                counter += 1
+            shutil.move(str(path), str(target))
+            moved.append(str(target))
+        db.delete_track(track_id, _paths())
+    except OSError as exc:
+        raise ApiError(f"移入回收站失败：{exc}")
+    db.log_activity("删除歌曲", "ok", f"移入回收站：{track.get('title') or track.get('filename') or track_id}", source="web", paths=_paths())
+    return jsonify({"ok": True, "removed": len(moved), "trash_dir": str(trash_root)})
 
 
 @bp.post("/tracks/<int:track_id>/no-lyrics")

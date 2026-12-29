@@ -1026,7 +1026,10 @@ function renderSourceResults() {
       <div class="source-actions">
         <button class="btn btn-ghost btn-sm" data-action="source-preview" data-token="${esc(item.token)}">${active ? '暂停' : '试听'}</button>
         ${item.local_downloaded
-          ? `<button class="btn btn-soft btn-sm" disabled title="本地曲库中已有同名同歌手歌曲">已下载</button>`
+          ? (item.local_pending || !item.local || !item.local.id
+              ? '<button class="btn btn-soft btn-sm" disabled title="正在等待曲库索引完成">已下载（入库中…）</button>'
+              : `<button class="btn btn-soft btn-sm" disabled title="本地曲库中已有这首歌">已下载</button>
+                 <button class="btn btn-ghost btn-sm" data-action="source-delete-local" data-token="${esc(item.token)}" ${item.deleting ? 'disabled' : ''} title="只删除当前条目对应的本地文件，移入应用回收站">${item.deleting ? '删除中…' : '删除本地'}</button>`)
           : `<button class="btn btn-primary btn-sm" data-action="source-download" data-token="${esc(item.token)}">下载到服务器</button>`}
       </div>
     </div>`;
@@ -1458,10 +1461,12 @@ function sourceDownload(token) {
         if (data.status === 'done') {
           es.close();
           item.local_downloaded = true;
-          item.local = item.local || { title: item.song_name, artist: item.singers, has_lyrics: true, has_cover: Boolean(item.cover_url) };
+          item.local_pending = true;
+          item.local = {};
           renderSourceResults();
           toast(`已下载到服务器：${data.path || data.name}`, 'ok', 5000);
           loadOverview().then(() => {}).catch(() => {});
+          sourceResolveLocal(token);
         } else if (data.status === 'error') {
           es.close();
           toast(`下载失败：${data.message || '未知错误'}`, 'err', 5000);
@@ -1470,6 +1475,62 @@ function sourceDownload(token) {
     });
     es.onerror = () => es.close();
   }).catch((err) => toast(err.message, 'err'));
+}
+
+async function sourceResolveLocal(token) {
+  const s = sourceStore();
+  const item = s.items.find((row) => row.token === token);
+  if (!item) return;
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      const data = await api(`/api/source/local?token=${encodeURIComponent(token)}`);
+      if (data.local && data.local.id) {
+        item.local = data.local;
+        item.local_downloaded = true;
+        item.local_pending = false;
+        renderSourceResults();
+        return;
+      }
+    } catch (err) {}
+  }
+  item.local_pending = false;
+  renderSourceResults();
+  toast('歌曲已下载，曲库索引稍后完成；刷新搜索结果后可删除本地文件', 'ok', 5000);
+}
+
+async function sourceDeleteLocal(token) {
+  const s = sourceStore();
+  const item = s.items.find((row) => row.token === token);
+  const local = item && item.local;
+  if (!item || !local || !local.id || item.deleting) {
+    toast('没有找到对应的本地歌曲', 'err');
+    return;
+  }
+  const detail = `${local.artist || item.singers} - ${local.title || item.song_name}${local.album ? ' · ' + local.album : ''}`;
+  if (!window.confirm(`只删除这一条本地文件？\n\n${detail}\n${local.path || ''}\n\n其他同名歌曲、其他版本不会被删除。文件会进入应用回收站，可在文件管理的撤销历史中恢复。`)) return;
+  item.deleting = true;
+  renderSourceResults();
+  try {
+    await api(`/api/tracks/${local.id}/trash`, { method: 'POST' });
+    const removedId = Number(local.id);
+    // 同一份本地文件可能被搜索结果里的旧缓存引用，全部解除绑定，避免残留“已下载”按钮。
+    for (const row of s.items) {
+      if (row.local && Number(row.local.id) === removedId) {
+        row.local_downloaded = false;
+        row.local_pending = false;
+        delete row.local;
+      }
+      row.deleting = false;
+    }
+    renderSourceResults();
+    toast('已只移除这一首，其他同名歌曲不受影响', 'ok', 4000);
+    loadOverview().catch(() => {});
+  } catch (err) {
+    item.deleting = false;
+    renderSourceResults();
+    toast(err.message, 'err', 5000);
+  }
 }
 
 function dailyDateString() {
@@ -4814,6 +4875,9 @@ async function handleAction(action, el, event) {
       break;
     case 'source-download':
       sourceDownload(el.dataset.token || '');
+      break;
+    case 'source-delete-local':
+      sourceDeleteLocal(el.dataset.token || '');
       break;
     case 'set-repeat-list':
       setRepeatMode('list');

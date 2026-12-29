@@ -219,3 +219,57 @@ def test_upload_cover(env):
     assert response.status_code == 200, response.get_json()
     detail = client.get(f"/api/tracks/{track['id']}").get_json()
     assert detail["cover"]["present"] is True
+
+
+def test_trash_track_moves_audio_and_sidecars(env):
+    client = env["client"]
+    music = env["music"]
+    audio = music / "晴天 - 周杰伦.flac"
+    track = next(item for item in client.get("/api/tracks?page_size=50").get_json()["items"] if Path(item["path"]) == audio)
+    (music / "晴天 - 周杰伦.lrc").write_text("[00:00.00]测试歌词", encoding="utf-8")
+    (music / "晴天 - 周杰伦.jpg").write_bytes(make_cover())
+
+    response = client.post(f"/api/tracks/{track['id']}/trash")
+    assert response.status_code == 200, response.get_json()
+    payload = response.get_json()
+    assert payload["ok"] is True
+    assert payload["removed"] == 3
+    assert not audio.exists()
+    assert not (music / "晴天 - 周杰伦.lrc").exists()
+    assert not (music / "晴天 - 周杰伦.jpg").exists()
+    assert db.get_track(track["id"], env["paths"]) is None
+    trashed = Path(payload["trash_dir"])
+    assert (trashed / "晴天 - 周杰伦.flac").is_file()
+    assert (trashed / "晴天 - 周杰伦.lrc").is_file()
+    assert (trashed / "晴天 - 周杰伦.jpg").is_file()
+
+
+def test_trash_track_only_removes_selected_same_title_version(env):
+    """删除一首不会误删同歌名、同歌手的其他专辑版本。"""
+    from music_organizer.scanner import scan_single
+
+    client = env["client"]
+    music = env["music"]
+    other_audio = make_audio(music / "晴天 - 周杰伦 (演唱会).flac", "flac", "晴天", "周杰伦", "演唱会", 2, 494)
+    scan_single(other_audio, env["config"], env["paths"])
+    items = client.get("/api/tracks?page_size=50").get_json()["items"]
+    first = next(item for item in items if item["album"] == "叶惠美" and item["title"] == "晴天")
+    other = next(item for item in items if item["album"] == "演唱会" and item["title"] == "晴天")
+
+    response = client.post(f"/api/tracks/{first['id']}/trash")
+    assert response.status_code == 200, response.get_json()
+    assert not Path(first["path"]).exists()
+    assert other_audio.exists()
+    assert db.get_track(first["id"], env["paths"]) is None
+    assert db.get_track(other["id"], env["paths"]) is not None
+    client = env["client"]
+    track = client.get("/api/tracks").get_json()["items"][0]
+    data = make_cover((12, 200, 120))
+    response = client.post(
+        f"/api/tracks/{track['id']}/cover-upload",
+        data={"file": (io.BytesIO(data), "cover.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 200, response.get_json()
+    detail = client.get(f"/api/tracks/{track['id']}").get_json()
+    assert detail["cover"]["present"] is True

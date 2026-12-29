@@ -67,6 +67,7 @@ _ALLOWED_IMAGE_HOSTS = (
     "lrclib.net",
     "kwcdn.kuwo.cn",
     "kuwo.cn",
+    "kugou.com",
 )
 
 

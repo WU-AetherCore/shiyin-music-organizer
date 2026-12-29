@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import html
+import re
 from typing import Any, Dict, List
 
 from ..textutil import clean_lyrics_text, clean_spaces, count_timestamps, similarity
@@ -101,13 +102,14 @@ class KuwoCoverProvider(_KuwoBase, CoverProvider):
             pic = str(song.get("web_albumpic_short") or "").strip()
             if not pic:
                 continue
+            pic = re.sub(r"^(?:\d+/)+", "", pic.lstrip("/"))
             hits.append(CoverHit(
                 provider=self.name,
                 title=title,
                 artist=join_artists(html.unescape(str(song.get("ARTIST") or ""))),
                 album=clean_spaces(html.unescape(str(song.get("ALBUM") or ""))),
                 duration=round(safe_float(song.get("DURATION")), 1),
-                url=_COVER_URL.format(path=pic.lstrip("/")),
+                url=_COVER_URL.format(path=pic),
                 detail="酷我音乐",
                 extra={"referer": "https://www.kuwo.cn/"},
             ))

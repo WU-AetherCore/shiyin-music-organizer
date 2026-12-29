@@ -132,3 +132,31 @@ def test_navidrome_remaps_missing_by_title_artist(env, monkeypatch):
     assert ok, message
     assert "成功 1" in message, (message, commands, track)
     assert any("missing" in command and "fix" in command for command in commands)
+
+
+def test_cover_image_hosts_and_kuwo_cover_path(monkeypatch):
+    from music_organizer.providers import is_allowed_image_url
+    from music_organizer.providers.base import TrackQuery
+    from music_organizer.providers.kuwo import KuwoCoverProvider
+
+    assert is_allowed_image_url("https://imge.kugou.com/stdmusic/400/cover.jpg")
+    assert is_allowed_image_url("https://y.qq.com/music/photo_new/test.jpg")
+
+    provider = KuwoCoverProvider()
+    monkeypatch.setattr(
+        provider,
+        "_search_songs",
+        lambda query, limit: [
+            {
+                "MUSICRID": "MUSIC_1",
+                "SONGNAME": "阿曦",
+                "ARTIST": "奥杰阿格",
+                "ALBUM": "阿曦",
+                "DURATION": "197",
+                "web_albumpic_short": "120/500/s4s36/56/121099443.jpg",
+            }
+        ],
+    )
+    hits = provider.search(TrackQuery(path="x.flac", title="阿曦", artist="奥杰阿格"), limit=5)
+    assert len(hits) == 1
+    assert hits[0].url == "http://img1.kwcdn.kuwo.cn/star/albumcover/500/s4s36/56/121099443.jpg"

@@ -3,11 +3,11 @@ Unicode True
 !include "FileFunc.nsh"
 
 !define APP_NAME "Shiyin Music Organizer"
-!define APP_VERSION "1.3.41"
+!define APP_VERSION "1.3.43"
 !define APP_EXE "ShiyinMusicOrganizer.exe"
 !define SOURCE_DIR "E:\WUFUDONG\Linux-Project\RaspberryPi5_Project\build\shiyin-dist\ShiyinMusicOrganizer"
 !define ICON_FILE "E:\WUFUDONG\Linux-Project\RaspberryPi5_Project\build\shiyin-app.ico"
-!define OUT_FILE "E:\WUFUDONG\Linux-Project\RaspberryPi5_Project\build\nsis-output\ShiyinMusicOrganizer-Setup-1.3.41.exe"
+!define OUT_FILE "E:\WUFUDONG\Linux-Project\RaspberryPi5_Project\build\nsis-output\ShiyinMusicOrganizer-Setup-1.3.43.exe"
 
 Name "${APP_NAME}"
 OutFile "${OUT_FILE}"
