@@ -1329,6 +1329,23 @@ body:not(.is-playing) .eq-bars { opacity: 0; }
 .files-root-label { font-size: 10px; color: var(--dim); letter-spacing: .09em; text-transform: uppercase; }
 .files-root-path { margin-top: 3px; font-family: var(--mono); font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-root-meta { margin-top: 4px; font-size: 10.5px; color: var(--dim); }
+.files-root-transfer { flex: 0 1 560px; min-width: 280px; max-width: 640px; padding-left: 16px; border-left: 1px solid rgba(255,255,255,.08); }
+.files-root-transfer[hidden] { display: none; }
+.files-root-transfer-head { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text); }
+.files-root-transfer-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.files-root-transfer-dot { width: 8px; height: 8px; border-radius: 50%; background: #56d8ff; flex: none; animation: transfer-pulse 1.4s ease-in-out infinite; }
+.files-root-transfer-percent { font-family: var(--mono); color: #b9d1ff; flex: none; }
+.files-root-transfer-state, .files-root-transfer-queued { font-size: 10px; color: var(--dim); flex: none; }
+.files-root-transfer-cancel { height: 24px; padding: 0 10px; font-size: 10.5px; flex: none; }
+.files-root-transfer-bar { height: 5px; margin: 7px 0; border-radius: 999px; overflow: hidden; background: rgba(255,255,255,.09); }
+.files-root-transfer-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2f7df6, #56d8ff); box-shadow: 0 0 10px rgba(56,232,255,.35); transition: width .28s ease; }
+.files-root-transfer-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 10px; line-height: 1.55; color: var(--dim); }
+.files-root-transfer-current, .files-root-transfer-dest { margin-top: 3px; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes transfer-pulse { 0% { box-shadow: 0 0 0 0 rgba(86,216,255,.45); } 70% { box-shadow: 0 0 0 6px rgba(86,216,255,0); } 100% { box-shadow: 0 0 0 0 rgba(86,216,255,0); } }
+@media (max-width: 1180px) {
+  .files-root { flex-wrap: wrap; }
+  .files-root-transfer { flex-basis: 100%; min-width: 0; max-width: none; padding-left: 0; padding-top: 10px; border-left: 0; border-top: 1px solid rgba(255,255,255,.08); }
+}
 .files-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .files-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .files-breadcrumbs { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 220px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
