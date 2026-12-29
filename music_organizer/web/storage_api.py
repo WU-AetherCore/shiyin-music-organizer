@@ -142,6 +142,7 @@ def start_transfer():
             str(data.get("mode") or "copy"),
             bool(data.get("audio_only")),
         )
+        plan["label"] = str(data.get("label") or "").strip()[:80]
         if not plan["tasks"]:
             return jsonify({"ok": True, "transfer_id": "", "plan": {
                 "files": 0, "bytes": plan["bytes"], "skipped": len(plan["skipped"]),
@@ -162,6 +163,17 @@ def transfer_status(transfer_id: str):
     if not record:
         raise StorageApiError("传输任务不存在")
     return jsonify({"ok": True, "transfer": record})
+
+
+@bp.post("/api/storage/transfer/<transfer_id>/cancel")
+def transfer_cancel(transfer_id: str):
+    try:
+        record = storage.cancel_transfer(transfer_id)
+        if not record:
+            raise StorageApiError("传输任务不存在")
+        return jsonify({"ok": True, "transfer": record})
+    except Exception as exc:
+        return _error(exc)
 
 
 @bp.get("/api/storage/transfers")

@@ -1843,6 +1843,8 @@ body.desktop-shell .desktop-close { display: grid; place-items: center; }
 .transfer-meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 10px; line-height: 1.55; color: var(--dim); }
 .transfer-current { margin-top: 4px; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .transfer-error { margin-top: 4px; font-size: 10px; color: #ff9caf; }
+.transfer-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.transfer-actions .btn { height: 24px; padding: 0 10px; font-size: 10.5px; }
 
 /* ===== 回收站容量/工具栏 ===== */
 .trash-toolbar { flex-wrap: wrap; }

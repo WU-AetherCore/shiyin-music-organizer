@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
@@ -350,3 +351,99 @@ def test_external_storage_api_flow(env, external, monkeypatch):
 
     denied = client.get("/api/storage/list", query_string={"path": "/etc"})
     assert denied.status_code == 400
+
+
+def test_cancel_queued_transfer_via_api(env, external, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    created_ids = []
+
+    def slow_run(self, transfer_id, plan):
+        started.set()
+        release.wait(10)
+        with storage._TRANSFER_LOCK:
+            record = storage.TRANSFERS.get(transfer_id)
+            if record is not None:
+                record.update(status="done", finished=time.time())
+
+    monkeypatch.setattr(storage.StorageService, "_run_transfer", slow_run)
+    client = env["client"]
+    payload = {
+        "sources": [{"scope": "local", "path": ""}],
+        "dest_scope": "external",
+        "dest_path": str(external / "cancelled-test"),
+        "strategy": "skip",
+        "mode": "copy",
+        "label": "测试传输",
+    }
+    try:
+        first = client.post("/api/storage/transfer", json=payload).get_json()
+        created_ids.append(first["transfer_id"])
+        assert started.wait(5), "第一个传输没有开始"
+
+        second = client.post("/api/storage/transfer", json=payload).get_json()
+        created_ids.append(second["transfer_id"])
+        queued = storage.get_transfer(second["transfer_id"])
+        assert queued and queued["status"] == "queued"
+        assert queued["label"] == "测试传输"
+
+        cancelled = client.post(f"/api/storage/transfer/{second['transfer_id']}/cancel", json={})
+        assert cancelled.status_code == 200
+        body = cancelled.get_json()
+        assert body["ok"] is True
+        assert body["transfer"]["status"] == "cancelled"
+        assert body["transfer"]["cancelled"] is True
+
+        listing = client.get("/api/storage/transfers").get_json()
+        found = next(item for item in listing["items"] if item["id"] == second["transfer_id"])
+        assert found["status"] == "cancelled"
+        assert found["label"] == "测试传输"
+
+        missing = client.post("/api/storage/transfer/not-exist/cancel", json={})
+        assert missing.status_code == 400
+    finally:
+        release.set()
+        deadline = time.time() + 5
+        if created_ids:
+            while time.time() < deadline:
+                record = storage.get_transfer(created_ids[0])
+                if not record or record["status"] == "done":
+                    break
+                time.sleep(0.02)
+        with storage._TRANSFER_LOCK:
+            for transfer_id in created_ids:
+                storage.TRANSFERS.pop(transfer_id, None)
+
+
+def test_cancel_running_transfer_sets_stop_flag(env):
+    transfer_id = "running-cancel-test"
+    with storage._TRANSFER_LOCK:
+        storage.TRANSFERS[transfer_id] = {
+            "id": transfer_id,
+            "status": "running",
+            "created": time.time(),
+            "finished": 0.0,
+            "total_files": 1,
+            "done_files": 0,
+            "total_bytes": 1024,
+            "done_bytes": 0,
+            "percent": 0,
+            "speed": 0,
+            "eta": 0,
+            "errors": [],
+            "current": "",
+        }
+    try:
+        record = storage.cancel_transfer(transfer_id)
+        assert record is not None
+        assert record["status"] == "running"
+        assert record["cancelled"] is True
+        assert record["cancel_requested"] > 0
+        # 重复点击终止应保持幂等，不会报错或丢失标记。
+        again = storage.cancel_transfer(transfer_id)
+        assert again is not None
+        assert again["status"] == "running"
+        assert again["cancelled"] is True
+    finally:
+        with storage._TRANSFER_LOCK:
+            storage.TRANSFERS.pop(transfer_id, None)

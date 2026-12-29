@@ -846,6 +846,15 @@ class StorageService:
     def start_transfer(self, plan: Dict[str, Any]) -> str:
         global _WORKER_RUNNING
         transfer_id = uuid.uuid4().hex[:16]
+        dest_info = plan.get("dest") or {}
+        mode = plan.get("mode") or "copy"
+        dest_scope = str(dest_info.get("scope") or "")
+        label = str(plan.get("label") or "").strip()[:80]
+        if not label:
+            if mode == "move":
+                label = "移动到外接存储" if dest_scope == "external" else "移动到音乐库文件夹"
+            else:
+                label = "复制到外接存储" if dest_scope == "external" else "导入到音乐库"
         record = {
             "id": transfer_id, "status": "queued", "created": time.time(),
             "started": 0.0, "finished": 0.0,
@@ -853,7 +862,7 @@ class StorageService:
             "done_files": 0, "total_bytes": int(plan.get("bytes") or 0),
             "done_bytes": 0, "skipped": len(plan.get("skipped") or []), "skipped_items": plan.get("skipped") or [],
             "errors": [], "current": "", "percent": 0, "speed": 0, "eta": 0,
-            "dest": plan.get("dest") or {}, "mode": plan.get("mode") or "copy",
+            "dest": dest_info, "mode": mode, "label": label,
             "source_paths": plan.get("source_paths") or [],
             "strategy": plan.get("strategy") or "skip",
         }
@@ -882,6 +891,15 @@ class StorageService:
         with _TRANSFER_LOCK:
             record = TRANSFERS.get(transfer_id)
             if record is None:
+                return
+            if record.get("cancelled") or record.get("status") == "cancelled":
+                # 排队期间已经被终止：不再开始复制，也不覆盖完成时间。
+                record.update(
+                    status="cancelled",
+                    finished=record.get("finished") or time.time(),
+                    speed=0.0,
+                    eta=0.0,
+                )
                 return
             record.update(status="running", started=time.time())
             started = record["started"]
@@ -970,12 +988,22 @@ class StorageService:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         with open(source, "rb") as src_fh, open(temp, "wb") as dst_fh:
                             while True:
+                                with _TRANSFER_LOCK:
+                                    cancelled = bool(record.get("cancelled"))
+                                if cancelled:
+                                    break
                                 chunk = src_fh.read(1024 * 1024)
                                 if not chunk:
                                     break
                                 dst_fh.write(chunk)
                                 file_bytes += len(chunk)
                                 publish(done_bytes + file_bytes)
+                        if cancelled:
+                            try:
+                                temp.unlink(missing_ok=True)
+                            except Exception:
+                                pass
+                            break
                         if target.exists():
                             target.unlink()
                         os.replace(temp, target)
@@ -1044,6 +1072,48 @@ def get_transfer(transfer_id: str) -> Optional[Dict[str, Any]]:
     with _TRANSFER_LOCK:
         record = TRANSFERS.get(transfer_id)
         return copy.deepcopy(record) if record else None
+
+
+def cancel_transfer(transfer_id: str) -> Optional[Dict[str, Any]]:
+    """请求终止传输。
+
+    排队中的任务立即标为已取消并移出等待队列；正在运行的任务会在当前
+    1MB 分片写入结束后停止，已经完整写入的文件保留，临时 .part 文件清理。
+    """
+    remove_from_pending = False
+    with _TRANSFER_LOCK:
+        record = TRANSFERS.get(transfer_id)
+        if record is None:
+            return None
+        if record.get("status") in ("done", "done_with_errors", "error", "cancelled"):
+            return copy.deepcopy(record)
+        record["cancelled"] = True
+        record["cancel_requested"] = time.time()
+        if record.get("status") == "queued":
+            record.update(
+                status="cancelled",
+                finished=time.time(),
+                speed=0.0,
+                eta=0.0,
+                current="",
+            )
+            record["progress"] = {
+                "done_bytes": int(record.get("done_bytes") or 0),
+                "total_bytes": int(record.get("total_bytes") or 0),
+                "done_files": int(record.get("done_files") or 0),
+                "total_files": int(record.get("total_files") or 0),
+                "percent": float(record.get("percent") or 0),
+                "speed": 0.0,
+                "eta": 0.0,
+                "current": "",
+            }
+            remove_from_pending = True
+    if remove_from_pending:
+        with _WORKER_LOCK:
+            remaining = [item for item in _PENDING if item[0] != transfer_id]
+            _PENDING.clear()
+            _PENDING.extend(remaining)
+    return get_transfer(transfer_id)
 
 
 def list_transfers() -> List[Dict[str, Any]]:

@@ -2565,6 +2565,19 @@ function fmtEta(seconds) {
   return total >= 60 ? `${Math.floor(total / 60)} 分 ${total % 60} 秒` : `${total} 秒`;
 }
 
+function transferIsActive(item) {
+  return Boolean(item) && ['queued', 'running', 'starting'].includes(item.status);
+}
+
+function scheduleTransferPoll(id, delay = 250) {
+  if (!id || state.transferTimers.has(id)) return;
+  const timer = setTimeout(() => {
+    state.transferTimers.delete(id);
+    pollStorageTransfer(id);
+  }, delay);
+  state.transferTimers.set(id, timer);
+}
+
 function renderTransferDock() {
   const dock = ensureTransferDock();
   if (!state.transfers.length) {
@@ -2575,23 +2588,39 @@ function renderTransferDock() {
   }
   document.body.classList.add('has-transfer-dock');
   dock.style.display = '';
-  const isActive = (item) => ['queued', 'running', 'starting'].includes(item.status);
-  const activeTasks = state.transfers.filter(isActive);
-  const finishedTasks = state.transfers.filter((item) => !isActive(item));
-  const visibleTasks = [...activeTasks, ...finishedTasks.slice(0, 1)].slice(0, 3);
-  dock.innerHTML = `<div class="transfer-dock-head"><b>传输任务</b><span class="spacer"></span><button class="icon-btn icon-btn-sm" data-action="transfer-dock-clear" title="收起已结束任务">${ICONS.close}</button></div>${visibleTasks.map((item) => {
+  const activeTasks = state.transfers.filter(transferIsActive).sort((a, b) => {
+    const rank = (item) => item.status === 'running' ? 0 : item.status === 'starting' ? 1 : 2;
+    return rank(a) - rank(b) || Number(a.created || 0) - Number(b.created || 0);
+  });
+  const finishedTasks = state.transfers
+    .filter((item) => !transferIsActive(item))
+    .sort((a, b) => Number(b.finished || b.created || 0) - Number(a.finished || a.created || 0));
+  const visibleTasks = [...activeTasks, ...finishedTasks.slice(0, 1)];
+  dock.innerHTML = `<div class="transfer-dock-head"><b>传输任务${activeTasks.length ? ` · ${activeTasks.length} 个进行中` : ''}</b><span class="spacer"></span><button class="icon-btn icon-btn-sm" data-action="transfer-dock-clear" title="收起已结束任务">${ICONS.close}</button></div>${visibleTasks.map((item) => {
     const p = item.progress || item;
-    const percent = Number(p.percent || item.percent || (item.status === 'done' ? 100 : 0)) || 0;
-    const speed = Number(p.speed || item.speed || 0);
-    const eta = Number(p.eta ?? item.eta ?? 0);
-    const active = ['queued', 'running', 'starting'].includes(item.status);
-    const status = item.status === 'queued' ? '排队中' : item.status === 'starting' ? '准备中' : item.status === 'done_with_errors' ? '完成（有失败）' : item.status === 'done' ? '已完成' : item.status === 'error' ? '失败' : item.status === 'cancelled' ? '已取消' : active ? '传输中' : item.status || '处理中';
+    const active = transferIsActive(item);
+    const cancelling = Boolean(item.cancelling) && active;
+    const doneBytes = Number(p.done_bytes ?? item.done_bytes ?? 0) || 0;
+    const totalBytes = Number(p.total_bytes ?? item.total_bytes ?? 0) || 0;
+    const doneFiles = Number(p.done_files ?? item.done_files ?? 0) || 0;
+    const totalFiles = Number(p.total_files ?? item.total_files ?? 0) || 0;
+    const percent = Number(p.percent ?? item.percent ?? (item.status === 'done' ? 100 : 0)) || 0;
+    const speed = Number(p.speed ?? item.speed ?? 0) || 0;
+    const eta = Number(p.eta ?? item.eta ?? 0) || 0;
+    const remainFiles = Math.max(0, totalFiles - doneFiles);
+    const remainBytes = Math.max(0, totalBytes - doneBytes);
+    const status = cancelling ? '正在终止…' : item.status === 'queued' ? '排队中' : item.status === 'starting' ? '准备中' : item.status === 'done_with_errors' ? '完成（有失败）' : item.status === 'done' ? '已完成' : item.status === 'error' ? '失败' : item.status === 'cancelled' ? '已取消' : active ? '传输中' : item.status || '处理中';
+    const rightMeta = active
+      ? (item.status === 'queued' ? '等待中' : (cancelling ? '等待当前分片结束' : `${fmtSize(speed)}/s · 剩 ${fmtSize(remainBytes)} · ${fmtEta(eta)}`))
+      : (item.skipped ? `跳过 ${item.skipped} 项` : '');
     return `<div class="transfer-card ${active ? 'active' : ''}">
       <div class="transfer-row"><b>${esc(item.label || '文件传输')}</b><span>${percent.toFixed(0)}%</span></div>
       <div class="transfer-bar"><i style="width:${Math.min(100, Math.max(0, percent))}%"></i></div>
-      <div class="transfer-meta"><span>${fmtSize(p.done_bytes || item.done_bytes || 0)} / ${fmtSize(p.total_bytes || item.total_bytes || 0)} · 文件 ${p.done_files || 0}/${p.total_files || item.total_files || 0} · ${esc(status)}</span><span>${active ? `${fmtSize(speed)}/s · 剩余 ${fmtEta(eta)}` : (item.skipped ? `跳过 ${item.skipped} 项` : '')}</span></div>
+      <div class="transfer-meta"><span>${fmtSize(doneBytes)} / ${fmtSize(totalBytes)}</span><span>文件 ${doneFiles}/${totalFiles} · 剩 ${remainFiles} 个</span></div>
+      <div class="transfer-meta"><span>${esc(status)}${item.skipped ? ` · 跳过 ${item.skipped} 项` : ''}</span><span>${esc(rightMeta)}</span></div>
       ${active && (p.current || item.current) ? `<div class="transfer-current">${esc(p.current || item.current)}</div>` : ''}
       ${item.errors && item.errors.length ? `<div class="transfer-error">失败 ${item.errors.length} 项</div>` : ''}
+      ${active ? `<div class="transfer-actions"><button class="btn btn-danger btn-sm" data-action="transfer-cancel" data-id="${esc(item.id)}" ${cancelling ? 'disabled' : ''}>${cancelling ? '终止中…' : '终止'}</button></div>` : ''}
     </div>`;
   }).join('')}`;
 }
@@ -2615,15 +2644,16 @@ async function pollStorageTransfer(id) {
     const data = await api(`/api/storage/transfer/${encodeURIComponent(id)}`);
     const record = data.transfer;
     const index = state.transfers.findIndex((item) => item.id === id);
-    const label = index >= 0 ? state.transfers[index].label : '文件传输';
-    const merged = { ...(index >= 0 ? state.transfers[index] : {}), ...record, label };
+    const existing = index >= 0 ? state.transfers[index] : null;
+    const label = record.label || (existing && existing.label) || '文件传输';
+    const merged = { ...(existing || {}), ...record, label };
     if (index >= 0) state.transfers[index] = merged; else state.transfers.unshift(merged);
     renderTransferDock();
-    if (['queued', 'running', 'starting'].includes(merged.status)) {
-      const timer = setTimeout(() => pollStorageTransfer(id), 700);
-      state.transferTimers.set(id, timer);
+    if (transferIsActive(merged)) {
+      scheduleTransferPoll(id, 700);
     } else {
       state.transferTimers.delete(id);
+      delete merged.cancelling;
       scheduleTransferDismiss(id, merged.status === 'error' ? 9000 : (merged.status === 'done_with_errors' ? 8000 : 4500));
       if (merged.dest?.scope === 'local' || merged.mode === 'move') {
         loadOverview().catch(() => {});
@@ -2635,25 +2665,86 @@ async function pollStorageTransfer(id) {
   } catch (err) {
     state.transferTimers.delete(id);
     const index = state.transfers.findIndex((item) => item.id === id);
-    if (index >= 0) state.transfers[index].status = 'error';
+    if (index >= 0) {
+      state.transfers[index].status = 'error';
+      delete state.transfers[index].cancelling;
+    }
     renderTransferDock();
     scheduleTransferDismiss(id, 9000);
   }
 }
 
+async function hydrateStorageTransfers() {
+  let data;
+  try {
+    data = await api('/api/storage/transfers');
+  } catch (err) {
+    return;
+  }
+  const items = Array.isArray(data.items) ? data.items : [];
+  const now = Date.now() / 1000;
+  const active = items.filter(transferIsActive);
+  // 已结束的任务只恢复最近 10 分钟内的一条，避免每次刷新都弹出旧记录。
+  const recentFinished = items.filter((item) => !transferIsActive(item) && Number(item.finished || 0) >= now - 600);
+  const chosen = [...active, ...recentFinished.slice(0, 1)];
+  for (const record of chosen) {
+    if (!record || !record.id) continue;
+    const index = state.transfers.findIndex((item) => item.id === record.id);
+    const existing = index >= 0 ? state.transfers[index] : null;
+    const label = record.label || (existing && existing.label) || '文件传输';
+    const merged = { ...(existing || {}), ...record, label };
+    if (transferIsActive(merged)) {
+      if (existing && existing.cancelling) merged.cancelling = true;
+      else delete merged.cancelling;
+      if (index >= 0) state.transfers[index] = merged; else state.transfers.unshift(merged);
+      scheduleTransferPoll(record.id, 120);
+    } else {
+      delete merged.cancelling;
+      if (index >= 0) state.transfers[index] = merged; else state.transfers.unshift(merged);
+      const delay = merged.status === 'error' ? 9000 : (merged.status === 'done_with_errors' ? 8000 : 4500);
+      scheduleTransferDismiss(record.id, delay);
+    }
+  }
+  if (state.transfers.length > 20) state.transfers.length = 20;
+  renderTransferDock();
+}
+
+async function cancelStorageTransfer(id) {
+  if (!id) return;
+  const item = state.transfers.find((entry) => entry.id === id);
+  if (!transferIsActive(item)) return;
+  const ok = await confirmDialog(
+    '终止传输？',
+    '终止后已经完成复制的文件会保留，未完成的临时文件会自动清理。',
+    '终止'
+  );
+  if (!ok) return;
+  item.cancelling = true;
+  renderTransferDock();
+  try {
+    await api(`/api/storage/transfer/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} });
+    toast('正在终止传输…', 'ok', 2200);
+    scheduleTransferPoll(id, 120);
+  } catch (err) {
+    item.cancelling = false;
+    renderTransferDock();
+    toast(err.message, 'err');
+  }
+}
+
 async function startStorageTransfer(payload, label) {
   try {
-    const data = await api('/api/storage/transfer', { method: 'POST', body: payload });
+    const data = await api('/api/storage/transfer', { method: 'POST', body: { ...payload, label: label || '' } });
     if (!data.transfer_id) {
       toast(`没有需要传输的文件${data.plan?.skipped ? `，已跳过 ${data.plan.skipped} 项重复/其他文件` : ''}`, 'ok', 5000);
       return data;
     }
     ensureTransferDock();
-    state.transfers.unshift({ id: data.transfer_id, label, status: 'queued', progress: { percent: 0, done_bytes: 0, total_bytes: data.plan?.bytes || 0, done_files: 0, total_files: data.plan?.files || 0, speed: 0, eta: 0, current: '' }, skipped: data.plan?.skipped || 0 });
+    state.transfers.unshift({ id: data.transfer_id, label: label || '文件传输', status: 'queued', dest: payload.dest_scope ? { scope: payload.dest_scope, path: payload.dest_path } : undefined, mode: payload.mode || 'copy', progress: { percent: 0, done_bytes: 0, total_bytes: data.plan?.bytes || 0, done_files: 0, total_files: data.plan?.files || 0, speed: 0, eta: 0, current: '' }, skipped: data.plan?.skipped || 0 });
     if (state.transfers.length > 20) state.transfers.length = 20;
     renderTransferDock();
     toast(`已开始：${label || '文件传输'}（跳过重复 ${data.plan?.skipped || 0} 项）`, 'ok', 4000);
-    setTimeout(() => pollStorageTransfer(data.transfer_id), 250);
+    scheduleTransferPoll(data.transfer_id, 250);
     return data;
   } catch (err) {
     toast(err.message, 'err');
@@ -5427,6 +5518,7 @@ async function handleAction(action, el, event) {
   switch (action) {
     case 'refresh':
       await loadOverview();
+      await hydrateStorageTransfers();
       if (state.route === 'library') await loadLibrary();
       else route();
       toast('已刷新', 'ok', 1400);
@@ -6298,6 +6390,9 @@ async function handleAction(action, el, event) {
       state.transfers = state.transfers.filter((item) => ['queued', 'running', 'starting'].includes(item.status));
       renderTransferDock();
       break;
+    case 'transfer-cancel':
+      await cancelStorageTransfer(el.dataset.id || '');
+      break;
     default:
       break;
   }
@@ -6826,6 +6921,7 @@ async function init() {
   }
   try {
     await loadOverview();
+    await hydrateStorageTransfers();
   } catch (err) {
     $('#view').innerHTML = `<div class="empty" style="min-height:50vh"><span class="empty-icon">${ICONS.alert}</span><h3>无法连接后端</h3><p>${esc(err.message)}</p><button class="btn btn-soft" data-action="refresh">重试</button></div>`;
     return;
