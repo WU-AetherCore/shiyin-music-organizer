@@ -1883,8 +1883,8 @@ function renderFiles() {
           <div class="files-root-path">${esc(root || '未选择')}</div>
           <div class="files-root-meta">${f.disk?.free ? `剩余 ${fmtSize(f.disk.free)} / ${fmtSize(f.disk.total)}` : '正在读取磁盘信息…'}${f.original?.exists ? ` · 原始快照 ${esc(f.original.created_at || '')}` : ' · 尚未修改'}</div>
         </div>
-        <div class="files-root-transfer" id="filesRootTransfer" hidden></div>
         <button class="btn btn-ghost btn-sm" data-action="file-refresh">${ICONS.refresh}<span>刷新</span></button>
+        <div class="files-root-transfer" id="filesRootTransfer" hidden></div>
       </div>
 
       <div class="files-toolbar card card-pad" style="padding:12px 14px">
@@ -1919,7 +1919,7 @@ function renderFiles() {
       </div>
     </div>`;
   renderStorageDevices();
-  renderFilesTransferSummary();
+  renderTransferPanels();
 }
 
 async function loadFiles() {
@@ -2040,10 +2040,12 @@ function renderStorageDevices() {
         <button class="btn btn-soft btn-sm" data-action="storage-export" data-path="${esc(device.path)}">复制到外接存储</button>
         ${device.can_eject ? `<button class="btn btn-safe btn-sm" data-action="storage-eject" data-path="${esc(device.path)}" ${ejecting ? 'disabled' : ''}>${ejecting ? '弹出中…' : '安全弹出'}</button>` : ''}
       </div>
+      <div class="storage-device-transfer" data-device-transfer="${esc(device.path)}" hidden></div>
     </div>`;
   }).join('');
   box.innerHTML = `<div class="storage-devices-head"><span>外接存储 · ${summary}</span><span class="spacer"></span><button class="btn btn-ghost btn-sm" data-action="storage-scan">${st.scanning ? '扫描中…' : '重新扫描'}</button></div>
     <div class="storage-device-list">${cards}</div>`;
+  renderDeviceTransferPanels();
 }
 
 async function storageEject(path) {
@@ -2550,17 +2552,6 @@ async function storageExportSubmit() {
   }
 }
 
-function ensureTransferDock() {
-  let dock = $('#transferDock');
-  if (!dock) {
-    dock = document.createElement('div');
-    dock.id = 'transferDock';
-    dock.className = 'transfer-dock';
-    document.body.appendChild(dock);
-  }
-  return dock;
-}
-
 function fmtEta(seconds) {
   if (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0) return '计算中…';
   const total = Math.round(Number(seconds));
@@ -2580,102 +2571,128 @@ function scheduleTransferPoll(id, delay = 250) {
   state.transferTimers.set(id, timer);
 }
 
-function renderTransferDock() {
-  const dock = ensureTransferDock();
-  if (!state.transfers.length) {
-    dock.style.display = 'none';
-    dock.innerHTML = '';
-    document.body.classList.remove('has-transfer-dock');
-    renderFilesTransferSummary();
-    return;
+function pathWithinRoot(path, root) {
+  const target = String(path || '').replace(/[\\/]+$/, '').toLowerCase();
+  const base = String(root || '').replace(/[\\/]+$/, '').toLowerCase();
+  if (!target || !base) return false;
+  return target === base || target.startsWith(`${base}\\`) || target.startsWith(`${base}/`);
+}
+
+function primaryActiveTransfer() {
+  const active = state.transfers.filter(transferIsActive);
+  return active.find((item) => item.status === 'running' || item.status === 'starting') || active[0] || null;
+}
+
+function transferMetrics(item) {
+  const p = item.progress || item;
+  const active = transferIsActive(item);
+  const cancelling = Boolean(item.cancelling) && active;
+  const doneBytes = Number(p.done_bytes ?? item.done_bytes ?? 0) || 0;
+  const totalBytes = Number(p.total_bytes ?? item.total_bytes ?? 0) || 0;
+  const doneFiles = Number(p.done_files ?? item.done_files ?? 0) || 0;
+  const totalFiles = Number(p.total_files ?? item.total_files ?? 0) || 0;
+  const percent = Number(p.percent ?? item.percent ?? (item.status === 'done' ? 100 : 0)) || 0;
+  const speed = Number(p.speed ?? item.speed ?? 0) || 0;
+  const eta = Number(p.eta ?? item.eta ?? 0) || 0;
+  const remainFiles = Math.max(0, totalFiles - doneFiles);
+  const remainBytes = Math.max(0, totalBytes - doneBytes);
+  const current = p.current || item.current || '';
+  let status = '处理中';
+  if (cancelling) status = '正在终止…';
+  else if (item.status === 'queued') status = '排队中';
+  else if (item.status === 'starting') status = '准备中';
+  else if (item.status === 'done_with_errors') status = '完成（有失败）';
+  else if (item.status === 'done') status = '已完成';
+  else if (item.status === 'error') status = '失败';
+  else if (item.status === 'cancelled') status = '已取消';
+  else if (active) status = '正在传输';
+  const tone = cancelling ? 'warning'
+    : item.status === 'error' ? 'error'
+    : (item.status === 'done' || item.status === 'done_with_errors') ? 'done'
+    : active ? 'running' : 'muted';
+  return { p, active, cancelling, doneBytes, totalBytes, doneFiles, totalFiles, percent, speed, eta, remainFiles, remainBytes, current, status, tone };
+}
+
+function transferCardHtml(item, { inline = false, queued = 0 } = {}) {
+  const m = transferMetrics(item);
+  const dest = item.dest || {};
+  const destScope = dest.scope === 'external' ? '外接存储' : dest.scope === 'local' ? '音乐库' : '';
+  const targetText = dest.path ? (destScope ? `${destScope} · ${dest.path}` : dest.path) : destScope;
+  const skipped = Number(item.skipped || 0) || 0;
+  const errors = Array.isArray(item.errors) ? item.errors.length : 0;
+  const etaText = m.active
+    ? (item.status === 'queued' ? '等待前一个任务' : (m.cancelling ? '等待当前分片结束' : `约 ${fmtEta(m.eta)}`))
+    : '已结束';
+  const speedSub = m.active ? (item.status === 'queued' ? '等待中' : '实时速度') : '—';
+  return `<div class="transfer-card${m.active ? ' active' : ''}${inline ? ' inline' : ''}">
+    <div class="transfer-head">
+      <span class="transfer-dot${m.active ? ' live' : ''}"></span>
+      <b class="transfer-title">${esc(item.label || '文件传输')}</b>
+      <span class="transfer-state ${m.tone}">${esc(m.status)}</span>
+      ${queued ? `<span class="transfer-queued">另有 ${queued} 项排队</span>` : ''}
+      ${skipped ? `<span class="transfer-skipped">跳过 ${skipped} 项</span>` : ''}
+      <span class="transfer-head-spacer"></span>
+      <span class="transfer-percent">${m.percent.toFixed(0)}%</span>
+      ${m.active ? `<button class="transfer-cancel btn btn-danger btn-sm" data-action="transfer-cancel" data-id="${esc(item.id)}" ${m.cancelling ? 'disabled' : ''}>${m.cancelling ? '终止中…' : '终止'}</button>` : ''}
+    </div>
+    <div class="transfer-bar"><i style="width:${Math.min(100, Math.max(0, m.percent))}%"></i></div>
+    <div class="transfer-stats">
+      <div class="transfer-stat"><small>已传输</small><b>${fmtSize(m.doneBytes)}</b><span>共 ${fmtSize(m.totalBytes)}</span></div>
+      <div class="transfer-stat"><small>文件</small><b>${m.doneFiles} / ${m.totalFiles}</b><span>剩 ${m.remainFiles} 个</span></div>
+      <div class="transfer-stat"><small>速度</small><b>${fmtSize(m.speed)}/s</b><span>${speedSub}</span></div>
+      <div class="transfer-stat"><small>剩余</small><b>${fmtSize(m.remainBytes)}</b><span>${etaText}</span></div>
+    </div>
+    ${m.active && m.current ? `<div class="transfer-line"><span>当前文件</span><b title="${esc(m.current)}">${esc(m.current)}</b></div>` : ''}
+    ${targetText ? `<div class="transfer-line"><span>目标</span><b title="${esc(dest.path || '')}">${esc(targetText)}</b></div>` : ''}
+    ${errors ? `<div class="transfer-errors">失败 ${errors} 项</div>` : ''}
+  </div>`;
+}
+
+function ensureTransferDevicesVisible() {
+  if (state.route !== 'files') return;
+  const primary = primaryActiveTransfer();
+  if (primary && primary.dest?.scope === 'external' && !state.storage.scanned && !state.storage.scanning) {
+    storageScan(false).catch(() => {});
   }
-  document.body.classList.add('has-transfer-dock');
-  dock.style.display = '';
-  const activeTasks = state.transfers.filter(transferIsActive).sort((a, b) => {
-    const rank = (item) => item.status === 'running' ? 0 : item.status === 'starting' ? 1 : 2;
-    return rank(a) - rank(b) || Number(a.created || 0) - Number(b.created || 0);
-  });
-  const finishedTasks = state.transfers
-    .filter((item) => !transferIsActive(item))
-    .sort((a, b) => Number(b.finished || b.created || 0) - Number(a.finished || a.created || 0));
-  const visibleTasks = [...activeTasks, ...finishedTasks.slice(0, 1)];
-  dock.innerHTML = `<div class="transfer-dock-head"><b>传输任务${activeTasks.length ? ` · ${activeTasks.length} 个进行中` : ''}</b><span class="spacer"></span><button class="icon-btn icon-btn-sm" data-action="transfer-dock-clear" title="收起已结束任务">${ICONS.close}</button></div>${visibleTasks.map((item) => {
-    const p = item.progress || item;
-    const active = transferIsActive(item);
-    const cancelling = Boolean(item.cancelling) && active;
-    const doneBytes = Number(p.done_bytes ?? item.done_bytes ?? 0) || 0;
-    const totalBytes = Number(p.total_bytes ?? item.total_bytes ?? 0) || 0;
-    const doneFiles = Number(p.done_files ?? item.done_files ?? 0) || 0;
-    const totalFiles = Number(p.total_files ?? item.total_files ?? 0) || 0;
-    const percent = Number(p.percent ?? item.percent ?? (item.status === 'done' ? 100 : 0)) || 0;
-    const speed = Number(p.speed ?? item.speed ?? 0) || 0;
-    const eta = Number(p.eta ?? item.eta ?? 0) || 0;
-    const remainFiles = Math.max(0, totalFiles - doneFiles);
-    const remainBytes = Math.max(0, totalBytes - doneBytes);
-    const status = cancelling ? '正在终止…' : item.status === 'queued' ? '排队中' : item.status === 'starting' ? '准备中' : item.status === 'done_with_errors' ? '完成（有失败）' : item.status === 'done' ? '已完成' : item.status === 'error' ? '失败' : item.status === 'cancelled' ? '已取消' : active ? '传输中' : item.status || '处理中';
-    const rightMeta = active
-      ? (item.status === 'queued' ? '等待中' : (cancelling ? '等待当前分片结束' : `${fmtSize(speed)}/s · 剩 ${fmtSize(remainBytes)} · ${fmtEta(eta)}`))
-      : (item.skipped ? `跳过 ${item.skipped} 项` : '');
-    return `<div class="transfer-card ${active ? 'active' : ''}">
-      <div class="transfer-row"><b>${esc(item.label || '文件传输')}</b><span>${percent.toFixed(0)}%</span></div>
-      <div class="transfer-bar"><i style="width:${Math.min(100, Math.max(0, percent))}%"></i></div>
-      <div class="transfer-meta"><span>${fmtSize(doneBytes)} / ${fmtSize(totalBytes)}</span><span>文件 ${doneFiles}/${totalFiles} · 剩 ${remainFiles} 个</span></div>
-      <div class="transfer-meta"><span>${esc(status)}${item.skipped ? ` · 跳过 ${item.skipped} 项` : ''}</span><span>${esc(rightMeta)}</span></div>
-      ${active && (p.current || item.current) ? `<div class="transfer-current">${esc(p.current || item.current)}</div>` : ''}
-      ${item.errors && item.errors.length ? `<div class="transfer-error">失败 ${item.errors.length} 项</div>` : ''}
-      ${active ? `<div class="transfer-actions"><button class="btn btn-danger btn-sm" data-action="transfer-cancel" data-id="${esc(item.id)}" ${cancelling ? 'disabled' : ''}>${cancelling ? '终止中…' : '终止'}</button></div>` : ''}
-    </div>`;
-  }).join('')}`;
-  renderFilesTransferSummary();
+}
+
+function renderDeviceTransferPanels() {
+  const panels = $$('.storage-device-transfer');
+  if (!panels.length) return;
+  const primary = primaryActiveTransfer();
+  const activeCount = state.transfers.filter(transferIsActive).length;
+  const queued = primary ? Math.max(0, activeCount - 1) : 0;
+  for (const panel of panels) {
+    const devicePath = panel.dataset.deviceTransfer || '';
+    if (primary && primary.dest?.scope === 'external' && pathWithinRoot(primary.dest?.path || '', devicePath)) {
+      panel.hidden = false;
+      panel.innerHTML = transferCardHtml(primary, { inline: true, queued });
+    } else {
+      panel.hidden = true;
+      panel.innerHTML = '';
+    }
+  }
 }
 
 function renderFilesTransferSummary() {
   const box = $('#filesRootTransfer');
   if (!box) return;
-  const active = state.transfers.filter(transferIsActive);
-  if (!active.length) {
+  const primary = primaryActiveTransfer();
+  const activeCount = state.transfers.filter(transferIsActive).length;
+  const queued = primary ? Math.max(0, activeCount - 1) : 0;
+  if (!primary || primary.dest?.scope !== 'local') {
     box.hidden = true;
     box.innerHTML = '';
     return;
   }
-  const primary = active.find((item) => item.status === 'running' || item.status === 'starting') || active[0];
-  const queued = active.filter((item) => item !== primary).length;
-  const p = primary.progress || primary;
-  const doneBytes = Number(p.done_bytes ?? primary.done_bytes ?? 0) || 0;
-  const totalBytes = Number(p.total_bytes ?? primary.total_bytes ?? 0) || 0;
-  const doneFiles = Number(p.done_files ?? primary.done_files ?? 0) || 0;
-  const totalFiles = Number(p.total_files ?? primary.total_files ?? 0) || 0;
-  const percent = Number(p.percent ?? primary.percent ?? 0) || 0;
-  const speed = Number(p.speed ?? primary.speed ?? 0) || 0;
-  const eta = Number(p.eta ?? primary.eta ?? 0) || 0;
-  const remainFiles = Math.max(0, totalFiles - doneFiles);
-  const remainBytes = Math.max(0, totalBytes - doneBytes);
-  const cancelling = Boolean(primary.cancelling);
-  const status = cancelling ? '正在终止…' : primary.status === 'queued' ? '排队中' : primary.status === 'starting' ? '准备中' : '正在传输';
-  const dest = primary.dest || {};
-  const destLabel = dest.scope === 'external' ? '外接存储' : dest.scope === 'local' ? '音乐库' : '目标';
-  const destText = dest.path ? `${destLabel} · ${dest.path}` : destLabel;
-  const current = p.current || primary.current || '';
   box.hidden = false;
-  box.innerHTML = `<div class="files-root-transfer-head">
-      <span class="files-root-transfer-dot"></span>
-      <b>${esc(primary.label || '文件传输')}</b>
-      <span class="files-root-transfer-percent">${percent.toFixed(0)}%</span>
-      <span class="files-root-transfer-state">${esc(status)}</span>
-      ${queued ? `<span class="files-root-transfer-queued">另有 ${queued} 项排队</span>` : ''}
-      <span class="spacer"></span>
-      <button class="btn btn-danger btn-sm files-root-transfer-cancel" data-action="transfer-cancel" data-id="${esc(primary.id)}" ${cancelling ? 'disabled' : ''}>${cancelling ? '终止中…' : '终止'}</button>
-    </div>
-    <div class="files-root-transfer-bar"><i style="width:${Math.min(100, Math.max(0, percent))}%"></i></div>
-    <div class="files-root-transfer-meta">
-      <span>${fmtSize(doneBytes)} / ${fmtSize(totalBytes)}</span>
-      <span>文件 ${doneFiles}/${totalFiles} · 还剩 ${remainFiles} 个</span>
-      <span>速度 ${fmtSize(speed)}/s</span>
-      <span>剩余 ${fmtSize(remainBytes)}</span>
-      <span>预计 ${fmtEta(eta)}</span>
-    </div>
-    ${current ? `<div class="files-root-transfer-current" title="${esc(current)}">当前文件：${esc(current)}</div>` : ''}
-    <div class="files-root-transfer-dest" title="${esc(dest.path || '')}">目标：${esc(destText)}</div>`;
+  box.innerHTML = transferCardHtml(primary, { inline: true, queued });
+}
+
+function renderTransferPanels() {
+  ensureTransferDevicesVisible();
+  renderFilesTransferSummary();
+  renderDeviceTransferPanels();
 }
 
 function scheduleTransferDismiss(id, delay) {
@@ -2685,7 +2702,7 @@ function scheduleTransferDismiss(id, delay) {
     const index = state.transfers.findIndex((item) => item.id === id);
     if (index >= 0) {
       state.transfers.splice(index, 1);
-      renderTransferDock();
+      renderTransferPanels();
     }
   }, delay);
   state.transferDismissTimers.set(id, timer);
@@ -2701,13 +2718,22 @@ async function pollStorageTransfer(id) {
     const label = record.label || (existing && existing.label) || '文件传输';
     const merged = { ...(existing || {}), ...record, label };
     if (index >= 0) state.transfers[index] = merged; else state.transfers.unshift(merged);
-    renderTransferDock();
+    renderTransferPanels();
     if (transferIsActive(merged)) {
       scheduleTransferPoll(id, 700);
     } else {
       state.transferTimers.delete(id);
       delete merged.cancelling;
       scheduleTransferDismiss(id, merged.status === 'error' ? 9000 : (merged.status === 'done_with_errors' ? 8000 : 4500));
+      if (merged.status === 'done') {
+        toast(`${label}已完成`, 'ok', 3200);
+      } else if (merged.status === 'cancelled') {
+        toast(`${label}已终止，已完成的文件会保留`, 'ok', 3600);
+      } else if (merged.status === 'done_with_errors') {
+        toast(`${label}已完成，${merged.errors?.length || 0} 项失败`, 'err', 4500);
+      } else if (merged.status === 'error') {
+        toast(`${label}失败，请查看任务提示`, 'err', 4500);
+      }
       if (merged.dest?.scope === 'local' || merged.mode === 'move') {
         loadOverview().catch(() => {});
         if (state.route === 'files') loadFiles().catch(() => {});
@@ -2722,7 +2748,7 @@ async function pollStorageTransfer(id) {
       state.transfers[index].status = 'error';
       delete state.transfers[index].cancelling;
     }
-    renderTransferDock();
+    renderTransferPanels();
     scheduleTransferDismiss(id, 9000);
   }
 }
@@ -2749,7 +2775,7 @@ async function hydrateStorageTransfers() {
     scheduleTransferPoll(record.id, 120);
   }
   if (state.transfers.length > 20) state.transfers.length = 20;
-  renderTransferDock();
+  renderTransferPanels();
 }
 
 async function cancelStorageTransfer(id) {
@@ -2763,14 +2789,14 @@ async function cancelStorageTransfer(id) {
   );
   if (!ok) return;
   item.cancelling = true;
-  renderTransferDock();
+  renderTransferPanels();
   try {
     await api(`/api/storage/transfer/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} });
     toast('正在终止传输…', 'ok', 2200);
     scheduleTransferPoll(id, 120);
   } catch (err) {
     item.cancelling = false;
-    renderTransferDock();
+    renderTransferPanels();
     toast(err.message, 'err');
   }
 }
@@ -2782,10 +2808,9 @@ async function startStorageTransfer(payload, label) {
       toast(`没有需要传输的文件${data.plan?.skipped ? `，已跳过 ${data.plan.skipped} 项重复/其他文件` : ''}`, 'ok', 5000);
       return data;
     }
-    ensureTransferDock();
     state.transfers.unshift({ id: data.transfer_id, label: label || '文件传输', status: 'queued', dest: payload.dest_scope ? { scope: payload.dest_scope, path: payload.dest_path } : undefined, mode: payload.mode || 'copy', progress: { percent: 0, done_bytes: 0, total_bytes: data.plan?.bytes || 0, done_files: 0, total_files: data.plan?.files || 0, speed: 0, eta: 0, current: '' }, skipped: data.plan?.skipped || 0 });
     if (state.transfers.length > 20) state.transfers.length = 20;
-    renderTransferDock();
+    renderTransferPanels();
     toast(`已开始：${label || '文件传输'}（跳过重复 ${data.plan?.skipped || 0} 项）`, 'ok', 4000);
     scheduleTransferPoll(data.transfer_id, 250);
     return data;
@@ -6429,10 +6454,6 @@ async function handleAction(action, el, event) {
       link.remove();
       break;
     }
-    case 'transfer-dock-clear':
-      state.transfers = state.transfers.filter((item) => ['queued', 'running', 'starting'].includes(item.status));
-      renderTransferDock();
-      break;
     case 'transfer-cancel':
       await cancelStorageTransfer(el.dataset.id || '');
       break;
