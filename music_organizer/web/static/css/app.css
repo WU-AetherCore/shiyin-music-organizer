@@ -1915,3 +1915,28 @@ body.desktop-shell .desktop-close { display: grid; place-items: center; }
   clip: rect(0, 0, 0, 0); clip-path: inset(50%);
 }
 .import-modal-body .file-progress { margin-top: 2px; }
+
+/* ===== 磁盘列表 ===== */
+.folder-section-title {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  margin: 12px 0 6px; font-size: 11px; font-weight: 600; color: var(--dim); letter-spacing: .03em;
+}
+.folder-section-title:first-child { margin-top: 2px; }
+.folder-section-title span { font-weight: 400; color: var(--dim); opacity: .85; }
+.folder-disks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.folder-disk {
+  display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 12px;
+  border: 1px solid var(--border); border-radius: 12px; background: rgba(255, 255, 255, .02);
+  color: var(--text); text-align: left; cursor: pointer; font: inherit;
+  transition: border-color .18s, background .18s;
+}
+.folder-disk:hover { border-color: var(--border-strong); background: rgba(124, 92, 255, .08); }
+.folder-disk-icon {
+  width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 9px;
+  color: var(--accent-2); background: rgba(124, 92, 255, .12);
+}
+.folder-disk-icon svg { width: 17px; height: 17px; }
+.folder-disk.external .folder-disk-icon { color: var(--accent-3); background: rgba(56, 232, 255, .1); }
+.folder-disk-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.folder-disk-main b { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folder-disk-main small { font-size: 10px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

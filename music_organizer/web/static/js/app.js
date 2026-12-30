@@ -154,8 +154,8 @@ const state = {
   lyrics: { lines: [], text: '', offset: 0, active: -1, synced: false, source: '' },
   repeat: localStorage.getItem('morg.repeat') || 'list',
   shuffle: localStorage.getItem('morg.shuffle') === '1',
-  folder: { path: '', parent: '', roots: [], dirs: [], audio_count: 0, mandatory: false },
-  uploadDraft: { folder: '', autoClassify: true, onlyExisting: true, classifyMode: 'artist_album', strategy: 'skip', picker: null },
+  folder: { path: '', parent: '', roots: [], disks: [], dirs: [], audio_count: 0, mandatory: false },
+  uploadDraft: { folder: '', autoClassify: true, onlyExisting: true, classifyMode: 'artist_album', strategy: 'skip', picker: null, clientFolder: null },
   dirChoices: [],
   candidates: { data: null, kind: 'lyrics', trackId: 0, loading: false },
   trackDetail: null,
@@ -3063,13 +3063,27 @@ async function fileTransferSubmit(copy) {
   } catch (err) { toast(err.message, 'err'); }
 }
 
+const CLIENT_FOLDER_AUDIO_EXTS = new Set(['.flac', '.mp3', '.m4a', '.ogg', '.opus', '.wav', '.aiff', '.ape', '.wv']);
+
+function isLocalWebHost() {
+  const host = (location.hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+function fileExtLower(name) {
+  const match = String(name || '').match(/\.[^.\\/]+$/);
+  return match ? match[0].toLowerCase() : '';
+}
+
 function resetUploadDraft() {
-  state.uploadDraft = { folder: '', autoClassify: true, onlyExisting: true, classifyMode: 'artist_album', strategy: 'skip', picker: null };
+  state.uploadDraft = { folder: '', autoClassify: true, onlyExisting: true, classifyMode: 'artist_album', strategy: 'skip', picker: null, clientFolder: null };
 }
 
 function fileUploadPrompt() {
   const draft = state.uploadDraft || {};
   const folder = draft.folder || '';
+  const clientFolder = draft.clientFolder || null;
+  const localHost = isLocalWebHost();
   const autoClassify = draft.autoClassify !== false;
   const classifyOptions = [
     ['artist_album', '歌手 / 专辑（推荐）'],
@@ -3084,8 +3098,28 @@ function fileUploadPrompt() {
     ['rename', '保留两份，自动改名'],
     ['overwrite', '覆盖已有文件'],
   ].map(([value, label]) => `<option value="${value}" ${value === (draft.strategy || 'skip') ? 'selected' : ''}>${label}</option>`).join('');
+  const subtitle = clientFolder
+    ? `从网页所在电脑上传 · ${esc(clientFolder.name || '')}`
+    : folder
+      ? (localHost ? '从本机文件夹 / 磁盘直接导入' : '从音乐库所在设备直接导入')
+      : `上传到 ${esc(state.files.path || '根目录')}`;
+  const submitLabel = folder || clientFolder ? '开始导入' : '开始上传';
+  const serverTitle = localHost ? '本机文件夹 / 磁盘' : '音乐库所在设备上的文件夹 / 磁盘';
+  const serverHint = localHost
+    ? '可直接读取本机的系统盘、数据盘和外接 U 盘 / 移动硬盘，无需上传。'
+    : '可直接读取音乐库所在设备上的系统盘和插在该设备上的 U 盘 / 移动硬盘，无需上传。';
+  const clientCard = localHost ? '' : `
+      <section class="import-box">
+        <div class="import-box-head"><span class="import-box-title">网页所在电脑的文件夹</span><span class="import-box-sub">通过浏览器上传到音乐库</span></div>
+        <div class="import-pick-row">
+          <input type="file" id="clientFolderInput" class="import-file-input" webkitdirectory multiple>
+          <label for="clientFolderInput" class="btn btn-ghost import-pick-btn">选择本电脑文件夹</label>
+          <span class="import-pick-value ${clientFolder ? '' : 'is-empty'}" id="clientFolderPath" title="${esc(clientFolder ? clientFolder.name : '')}">${esc(clientFolder ? clientFolder.name : '尚未选择文件夹')}</span>
+        </div>
+        <p class="file-modal-note" id="clientFolderNote">${clientFolder ? `${clientFolder.audioCount} 首音频，共 ${fmtSize(clientFolder.totalSize)}${clientFolder.ignoredCount ? `，已忽略 ${clientFolder.ignoredCount} 个其他文件` : ''}；上传时自动分类并跳过已有歌曲。` : '浏览器不能直接读取你电脑的盘符，选择文件夹后会通过浏览器上传音频文件到音乐库；请保持页面打开。'}</p>
+      </section>`;
   openModal(`
-    <div class="modal-head"><div><div class="modal-title">导入文件</div><div class="modal-sub" id="uploadModalSub">${folder ? '从电脑文件夹 / 磁盘直接导入' : `上传到 ${esc(state.files.path || '根目录')}`}</div></div><button class="icon-btn modal-close" data-action="modal-cancel">${ICONS.close}</button></div>
+    <div class="modal-head"><div><div class="modal-title">导入文件</div><div class="modal-sub" id="uploadModalSub">${subtitle}</div></div><button class="icon-btn modal-close" data-action="modal-cancel">${ICONS.close}</button></div>
     <div class="modal-body import-modal-body">
       <section class="import-box">
         <div class="import-box-head"><span class="import-box-title">选择文件</span><span class="import-box-sub">可多选，上传到当前文件夹</span></div>
@@ -3097,13 +3131,14 @@ function fileUploadPrompt() {
         <p class="file-modal-note">支持音频、封面、.lrc 和文本；上传后会自动进入曲库索引。大文件请保持页面打开。</p>
       </section>
       <section class="import-box">
-        <div class="import-box-head"><span class="import-box-title">选择文件夹 / 磁盘</span><span class="import-box-sub">整个文件夹直接导入，无需上传</span></div>
+        <div class="import-box-head"><span class="import-box-title">${serverTitle}</span><span class="import-box-sub">整个文件夹直接导入，无需上传</span></div>
         <div class="import-pick-row">
           <div class="import-pick-value ${folder ? '' : 'is-empty'}" id="uploadFolderPath" title="${esc(folder)}">${esc(folder || '尚未选择文件夹')}</div>
           <button type="button" class="btn btn-ghost import-pick-btn" data-action="upload-pick-folder">选择文件夹</button>
         </div>
-        <p class="file-modal-note">里面的歌曲会按标签自动分类到音乐库，已有歌曲自动跳过；适合一次导入几百首。</p>
+        <p class="file-modal-note">${serverHint} 里面的歌曲会按标签自动分类到音乐库，已有歌曲自动跳过。</p>
       </section>
+      ${clientCard}
       <div class="import-options">
         <label class="checkline"><input type="checkbox" id="uploadAutoClassify" ${autoClassify ? 'checked' : ''}> 导入音频后自动分类</label>
         <div id="uploadClassifyWrap" style="display:${autoClassify ? '' : 'none'}">
@@ -3115,7 +3150,7 @@ function fileUploadPrompt() {
       <div class="file-progress" id="fileUploadProgress" style="display:none"><span></span></div>
       <div id="fileUploadStatus" class="file-modal-note"></div>
     </div>
-    <div class="modal-foot"><div class="spacer"></div><button class="btn btn-ghost" data-action="modal-cancel">取消</button><button class="btn btn-primary" id="fileUploadSubmitBtn" data-action="file-upload-submit">${folder ? '开始导入' : '开始上传'}</button></div>`);
+    <div class="modal-foot"><div class="spacer"></div><button class="btn btn-ghost" data-action="modal-cancel">取消</button><button class="btn btn-primary" id="fileUploadSubmitBtn" data-action="file-upload-submit">${submitLabel}</button></div>`);
 }
 
 function uploadDraftFromForm() {
@@ -3131,7 +3166,7 @@ async function openUploadFolderPicker() {
   const draft = uploadDraftFromForm();
   try {
     const data = await api('/api/fs/list');
-    draft.picker = { roots: data.roots || [], dirs: [], path: '', parent: '', audio_count: 0 };
+    draft.picker = { roots: data.roots || [], disks: data.disks || [], dirs: [], path: '', parent: '', audio_count: 0 };
     if (draft.folder) await uploadFolderLoad(draft.folder);
     else renderUploadFolderPicker();
   } catch (err) { toast(err.message, 'err'); }
@@ -3151,6 +3186,16 @@ function renderUploadFolderPicker() {
   const draft = state.uploadDraft;
   const picker = draft && draft.picker;
   if (!picker) return;
+  const localHost = isLocalWebHost();
+  const diskIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/><circle cx="7" cy="17" r="1"/></svg>';
+  const disks = (picker.disks || []).map((d) => {
+    const usage = d.total ? `剩余 ${fmtSize(d.free)} / 共 ${fmtSize(d.total)}` : '';
+    const detail = [d.detail || '', usage].filter(Boolean).join(' · ');
+    return `<button type="button" class="folder-disk ${esc(d.kind || 'local')}" data-action="upload-folder-enter" data-path="${esc(d.path)}" title="${esc(d.path)}">
+      <span class="folder-disk-icon">${diskIcon}</span>
+      <span class="folder-disk-main"><b>${esc(d.label || d.path)}</b><small>${esc(detail)}</small></span>
+    </button>`;
+  }).join('');
   const roots = (picker.roots || []).map((r) => `<button class="folder-root" data-action="upload-folder-root" data-path="${esc(r.path)}">${esc(r.label)}</button>`).join('');
   const dirs = (picker.dirs || []).map((d) => `
     <div class="folder-entry" data-action="upload-folder-enter" data-path="${esc(d.path)}">
@@ -3159,18 +3204,21 @@ function renderUploadFolderPicker() {
       <span class="fcount">${d.audio_count ? d.audio_count + ' 首音乐' : ''}</span>
     </div>`).join('') || '<div class="folder-empty">这里没有子文件夹</div>';
   openModal(`
-    <div class="modal-head"><div><div class="modal-title">选择要导入的文件夹 / 磁盘</div><div class="modal-sub">整个文件夹会自动包含子文件夹，已有歌曲自动跳过</div></div><button class="icon-btn modal-close" data-action="upload-folder-cancel">${ICONS.close}</button></div>
+    <div class="modal-head"><div><div class="modal-title">选择要导入的文件夹 / 磁盘</div><div class="modal-sub">${localHost ? '直接读取本机磁盘' : '直接读取音乐库所在设备上的磁盘'}，整个文件夹自动包含子文件夹，已有歌曲自动跳过</div></div><button class="icon-btn modal-close" data-action="upload-folder-cancel">${ICONS.close}</button></div>
     <div class="modal-body">
-      <div class="folder-current">${esc(picker.path || '请选择下方快捷位置，或直接输入路径')}</div>
+      <div class="folder-section-title">磁盘 <span>${localHost ? '系统盘、数据盘与外接 U 盘 / 移动硬盘' : '系统盘与插在音乐库所在设备上的 U 盘 / 移动硬盘'}</span></div>
+      <div class="folder-disks">${disks || '<div class="folder-empty">没有检测到可用磁盘</div>'}</div>
+      <div class="folder-section-title">快捷位置</div>
       <div class="folder-roots">${roots}</div>
+      <div class="folder-current">${esc(picker.path || '请选择上方磁盘 / 快捷位置，或直接输入路径')}</div>
       <div class="folder-list">${dirs}</div>
       <div style="display:flex;gap:8px;align-items:center">
-        <input class="input" id="uploadFolderManual" placeholder="也可以直接输入绝对路径，例如 G:\WU音乐" value="${esc(picker.path || '')}">
+        <input class="input" id="uploadFolderManual" placeholder="也可以直接输入绝对路径，例如 ${localHost ? 'G:\\WU音乐' : '/home/wu/WU/音乐'}" value="${esc(picker.path || '')}">
         <button class="btn btn-ghost btn-sm" data-action="upload-folder-up" ${picker.parent ? '' : 'disabled'}>上级</button>
       </div>
       <div class="modal-note" style="margin-top:12px">当前目录直接包含 <strong style="color:var(--text)">${picker.audio_count || 0}</strong> 首音乐（子文件夹会自动包含）。</div>
     </div>
-    <div class="modal-foot"><span class="modal-note">选择整个磁盘（如 G:\）也可以。</span><span class="spacer"></span><button class="btn btn-ghost" data-action="upload-folder-cancel">取消</button><button class="btn btn-primary" data-action="upload-folder-use">使用此文件夹</button></div>`, { wide: true });
+    <div class="modal-foot"><span class="modal-note">${localHost ? '也可以直接输入盘符根目录，例如 G:\\' : '也可以直接输入路径，例如 /media/wu/你的U盘'}</span><span class="spacer"></span><button class="btn btn-ghost" data-action="upload-folder-cancel">取消</button><button class="btn btn-primary" data-action="upload-folder-use">使用此文件夹</button></div>`, { wide: true });
 }
 
 async function uploadFolderUse() {
@@ -3182,6 +3230,7 @@ async function uploadFolderUse() {
   try {
     const data = await api(`/api/fs/list?path=${encodeURIComponent(path)}`);
     draft.folder = data.path || path;
+    draft.clientFolder = null;
     closeModal();
     fileUploadPrompt();
   } catch (err) { toast(err.message, 'err'); }
@@ -3196,6 +3245,10 @@ async function fileUploadSubmit() {
   const draft = state.uploadDraft || {};
   if (draft.folder) {
     await submitUploadFolder(draft.folder);
+    return;
+  }
+  if (draft.clientFolder && draft.clientFolder.files && draft.clientFolder.files.length) {
+    await submitClientFolderUpload();
     return;
   }
   const input = $('#fileUploadInput');
@@ -3258,6 +3311,108 @@ async function submitUploadFolder(folder) {
   if (result) {
     closeModal();
     resetUploadDraft();
+  }
+}
+
+function uploadBatchXhr(form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/files/upload');
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) onProgress(event.loaded, event.total);
+    };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || '{}'); } catch (err) { /* ignore */ }
+      if (xhr.status >= 200 && xhr.status < 300 && data.ok !== false) resolve(data);
+      else reject(new Error(data.error || `上传失败（${xhr.status}）`));
+    };
+    xhr.onerror = () => reject(new Error('网络错误，上传中断'));
+    xhr.onabort = () => reject(new Error('上传已停止'));
+    xhr.send(form);
+  });
+}
+
+async function submitClientFolderUpload() {
+  const draft = uploadDraftFromForm();
+  const clientFolder = draft.clientFolder;
+  if (!clientFolder || !clientFolder.files || !clientFolder.files.length) {
+    toast('请选择本电脑的文件夹', 'err');
+    return;
+  }
+  if (draft.uploading) return;
+  draft.uploading = true;
+  const files = clientFolder.files;
+  const totalBytes = files.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+  const autoClassify = draft.autoClassify !== false;
+  const onlyExisting = draft.onlyExisting !== false;
+  const classifyMode = draft.classifyMode || 'artist_album';
+  const strategy = draft.strategy || 'skip';
+  const bar = $('#fileUploadProgress');
+  const status = $('#fileUploadStatus');
+  if (bar) {
+    bar.style.display = '';
+    if (bar.firstElementChild) bar.firstElementChild.style.width = '0%';
+  }
+  if (status) status.textContent = `准备上传 ${files.length} 个文件…`;
+  let saved = 0;
+  let skipped = 0;
+  let failed = 0;
+  let warnings = 0;
+  let doneBytes = 0;
+  let index = 0;
+  const batchFileLimit = 8;
+  const batchByteLimit = 128 * 1024 * 1024;
+  try {
+    while (index < files.length) {
+      if (!document.querySelector('#modalRoot')?.classList.contains('open')) {
+        toast(`已停止上传：已处理 ${index} / ${files.length} 个文件`, 'ok', 5000);
+        await loadFiles();
+        loadOverview().catch(() => {});
+        return;
+      }
+      const batch = [];
+      let batchBytes = 0;
+      while (index < files.length && batch.length < batchFileLimit) {
+        const size = Number(files[index].size) || 0;
+        if (batch.length && batchBytes + size > batchByteLimit) break;
+        batch.push(files[index]);
+        batchBytes += size;
+        index += 1;
+      }
+      const form = new FormData();
+      form.append('path', state.files.path || '');
+      form.append('auto_classify', autoClassify ? '1' : '0');
+      form.append('only_existing', onlyExisting ? '1' : '0');
+      form.append('classify_mode', classifyMode);
+      form.append('strategy', strategy);
+      batch.forEach((file) => form.append('files', file, file.name));
+      if (status) status.textContent = `正在上传 ${index - batch.length + 1}–${index} / ${files.length} 个文件…`;
+      const data = await uploadBatchXhr(form, (loaded) => {
+        if (bar && bar.firstElementChild) {
+          bar.firstElementChild.style.width = `${totalBytes > 0 ? Math.min(100, Math.round(((doneBytes + loaded) / totalBytes) * 100)) : 100}%`;
+        }
+      });
+      doneBytes += batchBytes;
+      saved += (data.saved || []).length;
+      skipped += (data.skipped || []).length;
+      failed += (data.errors || []).length;
+      warnings += (data.warnings || []).length;
+      if (bar && bar.firstElementChild) {
+        bar.firstElementChild.style.width = `${totalBytes > 0 ? Math.min(100, Math.round((doneBytes / totalBytes) * 100)) : 100}%`;
+      }
+      if (status) status.textContent = `已上传 ${index} / ${files.length} 个文件，已导入 ${saved} 个，跳过已有 ${skipped} 个…`;
+    }
+    closeModal();
+    resetUploadDraft();
+    toast(`已导入 ${saved} 个文件${skipped ? `，跳过已有 ${skipped} 个` : ''}${failed ? `，${failed} 个失败` : ''}${warnings ? `，${warnings} 个未分类` : ''}`, (failed || warnings) ? 'err' : 'ok', 6000);
+    await loadFiles();
+    loadOverview().catch(() => {});
+  } catch (err) {
+    if (status) status.textContent = err.message || '上传失败';
+    toast(err.message || '上传失败', 'err');
+  } finally {
+    if (state.uploadDraft) state.uploadDraft.uploading = false;
   }
 }
 
@@ -5577,7 +5732,7 @@ async function openFolderPicker(mandatory = false) {
   state.folder.mandatory = mandatory;
   try {
     const data = await api('/api/fs/list');
-    state.folder = { ...state.folder, roots: data.roots || [], dirs: [], path: '', parent: '', audio_count: 0, mandatory };
+    state.folder = { ...state.folder, roots: data.roots || [], disks: data.disks || [], dirs: [], path: '', parent: '', audio_count: 0, mandatory };
     renderFolderModal();
     if (state.overview && state.overview.music_dir) {
       await loadFolder(state.overview.music_dir);
@@ -5600,6 +5755,15 @@ async function loadFolder(path) {
 function renderFolderModal() {
   const f = state.folder;
   const existing = state.overview && state.overview.initialized;
+  const diskIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/><circle cx="7" cy="17" r="1"/></svg>';
+  const disks = (f.disks || []).map((d) => {
+    const usage = d.total ? `剩余 ${fmtSize(d.free)} / 共 ${fmtSize(d.total)}` : '';
+    const detail = [d.detail || '', usage].filter(Boolean).join(' · ');
+    return `<button type="button" class="folder-disk ${esc(d.kind || 'local')}" data-action="folder-enter" data-path="${esc(d.path)}" title="${esc(d.path)}">
+      <span class="folder-disk-icon">${diskIcon}</span>
+      <span class="folder-disk-main"><b>${esc(d.label || d.path)}</b><small>${esc(detail)}</small></span>
+    </button>`;
+  }).join('');
   const roots = (f.roots || []).map((r) => `<button class="folder-root" data-action="folder-root" data-path="${esc(r.path)}">${esc(r.label)}</button>`).join('');
   const dirs = (f.dirs || []).map((d) => `
     <div class="folder-entry" data-action="folder-enter" data-path="${esc(d.path)}">
@@ -5613,6 +5777,9 @@ function renderFolderModal() {
       ${f.mandatory ? '' : `<button class="icon-btn modal-close" data-action="close-modal">${ICONS.close}</button>`}
     </div>
     <div class="modal-body">
+      <div class="folder-section-title">磁盘 <span>${isLocalWebHost() ? '系统盘、数据盘与外接 U 盘 / 移动硬盘' : '系统盘与插在音乐库所在设备上的 U 盘 / 移动硬盘'}</span></div>
+      <div class="folder-disks">${disks || '<div class="folder-empty">没有检测到可用磁盘</div>'}</div>
+      <div class="folder-section-title">快捷位置</div>
       <div class="folder-current">${esc(f.path || '请选择下方的快捷位置，或直接输入路径')}</div>
       <div class="folder-roots">${roots}</div>
       <div class="folder-list">${dirs}</div>
@@ -6952,12 +7119,25 @@ function bindEvents() {
     if (target.id === 'fileUploadInput') {
       const files = target.files ? Array.from(target.files) : [];
       if (files.length) {
-        if (state.uploadDraft) state.uploadDraft.folder = '';
+        if (state.uploadDraft) {
+          state.uploadDraft.folder = '';
+          state.uploadDraft.clientFolder = null;
+        }
         const folderLabel = $('#uploadFolderPath');
         if (folderLabel) {
           folderLabel.textContent = '尚未选择文件夹';
           folderLabel.title = '';
           folderLabel.classList.add('is-empty');
+        }
+        const clientLabel = $('#clientFolderPath');
+        if (clientLabel) {
+          clientLabel.textContent = '尚未选择文件夹';
+          clientLabel.title = '';
+          clientLabel.classList.add('is-empty');
+        }
+        const clientNote = $('#clientFolderNote');
+        if (clientNote) {
+          clientNote.textContent = '浏览器不能直接读取你电脑的盘符，选择文件夹后会通过浏览器上传音频文件到音乐库；请保持页面打开。';
         }
         const names = $('#fileUploadNames');
         if (names) {
@@ -6977,6 +7157,56 @@ function bindEvents() {
           names.classList.add('is-empty');
         }
       }
+      return;
+    }
+    if (target.id === 'clientFolderInput') {
+      const allFiles = target.files ? Array.from(target.files) : [];
+      const files = allFiles.filter((file) => {
+        const name = file.name || '';
+        if (name.startsWith('.')) return false;
+        return CLIENT_FOLDER_AUDIO_EXTS.has(fileExtLower(name));
+      });
+      const audioFiles = files.filter((file) => CLIENT_FOLDER_AUDIO_EXTS.has(fileExtLower(file.name)));
+      if (!audioFiles.length) {
+        if (allFiles.length) toast('这个文件夹里没有可导入的音频文件', 'err');
+        target.value = '';
+        return;
+      }
+      const relative = audioFiles[0].webkitRelativePath || (allFiles[0] && allFiles[0].webkitRelativePath) || audioFiles[0].name || '';
+      const name = String(relative).includes('/') ? String(relative).split('/')[0] : '本电脑文件夹';
+      const totalSize = files.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+      const ignoredCount = allFiles.length - files.length;
+      const draft = state.uploadDraft || (state.uploadDraft = {});
+      draft.clientFolder = { name, files, totalSize, audioCount: audioFiles.length, ignoredCount };
+      draft.folder = '';
+      const prevInput = $('#fileUploadInput');
+      if (prevInput) prevInput.value = '';
+      const names = $('#fileUploadNames');
+      if (names) {
+        names.textContent = '未选择任何文件';
+        names.title = '';
+        names.classList.add('is-empty');
+      }
+      const folderLabel = $('#uploadFolderPath');
+      if (folderLabel) {
+        folderLabel.textContent = '尚未选择文件夹';
+        folderLabel.title = '';
+        folderLabel.classList.add('is-empty');
+      }
+      const label = $('#clientFolderPath');
+      if (label) {
+        label.textContent = name;
+        label.title = name;
+        label.classList.remove('is-empty');
+      }
+      const note = $('#clientFolderNote');
+      if (note) {
+        note.textContent = `${audioFiles.length} 首音频，共 ${fmtSize(totalSize)}${ignoredCount ? `，已忽略 ${ignoredCount} 个其他文件` : ''}；上传时自动分类并跳过已有歌曲。`;
+      }
+      const button = $('#fileUploadSubmitBtn');
+      if (button) button.textContent = '开始导入';
+      const sub = $('#uploadModalSub');
+      if (sub) sub.textContent = `从网页所在电脑上传 · ${name}`;
       return;
     }
     if (target.id === 'exportFormat') {

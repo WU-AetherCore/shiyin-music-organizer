@@ -136,9 +136,13 @@ def test_fs_list(env):
     client = env["client"]
     roots = client.get("/api/fs/list").get_json()
     assert roots["roots"]
+    assert roots["disks"]
+    assert any(item["kind"] == "system" for item in roots["disks"])
+    assert all(Path(item["path"]).exists() for item in roots["disks"])
     listing = client.get(f"/api/fs/list?path={env['music']}").get_json()
     assert listing["audio_count"] == 3
     assert listing["path"]
+    assert listing["disks"]
 
 
 def test_duplicates_endpoint(env):

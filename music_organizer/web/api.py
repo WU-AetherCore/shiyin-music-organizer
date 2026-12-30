@@ -253,13 +253,6 @@ def _shortcut_roots() -> List[Dict[str, str]]:
     music = _cfg().music_dir
     if music:
         candidates.append(("当前音乐目录", str(music)))
-    if os.name == "nt":
-        import string
-
-        for letter in string.ascii_uppercase:
-            drive = Path(f"{letter}:\\")
-            if drive.exists():
-                candidates.append((f"{letter}: 盘", str(drive)))
     seen = set()
     out = []
     for label, path in candidates:
@@ -268,6 +261,184 @@ def _shortcut_roots() -> List[Dict[str, str]]:
         seen.add(path)
         out.append({"label": label, "path": path})
     return out
+
+
+_MOUNT_FS_TYPES = {
+    "ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs",
+    "vfat", "exfat", "ntfs", "ntfs3", "fuseblk",
+    "udf", "iso9660", "hfsplus", "hfs", "apfs",
+}
+
+
+def _decode_mount_path(text: str) -> str:
+    return (
+        text.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+    )
+
+
+def _lsblk_mount_info() -> Dict[str, Dict[str, Any]]:
+    """读取 lsblk，取得挂载点对应的卷标、文件系统与 USB 标记。"""
+    info: Dict[str, Dict[str, Any]] = {}
+    lsblk = shutil.which("lsblk") or ("/usr/bin/lsblk" if Path("/usr/bin/lsblk").is_file() else "")
+    if not lsblk:
+        return info
+    try:
+        proc = subprocess.run(
+            [lsblk, "--json", "--bytes", "-o", "NAME,LABEL,FSTYPE,SIZE,MOUNTPOINT,MOUNTPOINTS,TRAN,RM"],
+            capture_output=True, text=True, timeout=6,
+        )
+        if proc.returncode != 0:
+            return info
+        payload = json.loads(proc.stdout or "{}")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return info
+
+    def walk(node: Dict[str, Any], parent_tran: str = "") -> None:
+        tran = str(node.get("tran") or parent_tran or "")
+        points = node.get("mountpoints")
+        if not isinstance(points, list):
+            points = [node.get("mountpoint")] if node.get("mountpoint") else []
+        for point in points:
+            if not point:
+                continue
+            info[str(point)] = {
+                "label": str(node.get("label") or ""),
+                "fstype": str(node.get("fstype") or ""),
+                "size": int(node.get("size") or 0),
+                "tran": tran,
+                "removable": bool(node.get("rm")),
+            }
+        for child in node.get("children") or []:
+            if isinstance(child, dict):
+                walk(child, tran)
+
+    for device in payload.get("blockdevices") or []:
+        if isinstance(device, dict):
+            walk(device)
+    return info
+
+
+def _disk_usage(path: Path) -> tuple:
+    try:
+        usage = shutil.disk_usage(str(path))
+        return int(usage.total), int(usage.free)
+    except OSError:
+        return 0, 0
+
+
+def _windows_disks() -> List[Dict[str, Any]]:
+    import ctypes
+    import string
+
+    disks: List[Dict[str, Any]] = []
+    system_letter = (os.environ.get("SystemDrive") or "C:").rstrip("\\").upper()
+    kernel32 = getattr(getattr(ctypes, "windll", None), "kernel32", None)
+    for letter in string.ascii_uppercase:
+        root = f"{letter}:\\"
+        if not os.path.isdir(root):
+            continue
+        drive_type = 0
+        volume = ""
+        try:
+            if kernel32 is not None:
+                kernel32.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+                kernel32.GetDriveTypeW.restype = ctypes.c_uint
+                kernel32.GetVolumeInformationW.argtypes = [
+                    ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint,
+                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                    ctypes.c_wchar_p, ctypes.c_uint,
+                ]
+                kernel32.GetVolumeInformationW.restype = ctypes.c_int
+                drive_type = int(kernel32.GetDriveTypeW(root))
+                if drive_type in (2, 3):
+                    buffer = ctypes.create_unicode_buffer(261)
+                    kernel32.GetVolumeInformationW(root, buffer, 261, None, None, None, None, 0)
+                    volume = buffer.value.strip()
+        except Exception:
+            volume = ""
+        if drive_type not in (0, 2, 3):
+            continue
+        if drive_type == 2:
+            kind = "external"
+        elif f"{letter}:" == system_letter or drive_type == 0 and letter == "C" and os.name == "nt":
+            kind = "system"
+        else:
+            kind = "local"
+        total, free = _disk_usage(Path(root))
+        if kind == "system":
+            base, detail = "系统盘", "系统所在磁盘"
+        elif kind == "external":
+            base, detail = "可移动磁盘", "USB / 可移动磁盘"
+        else:
+            base, detail = "本地磁盘", "本机磁盘"
+        label = f"{base} ({letter}:)" + (f" · {volume}" if volume else "")
+        disks.append({
+            "label": label, "path": root, "kind": kind, "detail": detail,
+            "device": f"{letter}:", "total": total, "free": free,
+        })
+    disks.sort(key=lambda item: (0 if item["kind"] == "system" else 1, item["path"]))
+    return disks
+
+
+def _host_disks() -> List[Dict[str, Any]]:
+    """可访问的磁盘列表：系统盘、本机数据盘、外接 U 盘 / 移动硬盘。"""
+    if os.name == "nt":
+        return _windows_disks()
+    disks: List[Dict[str, Any]] = []
+    try:
+        lines = Path("/proc/mounts").read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        lines = []
+    info = _lsblk_mount_info()
+    seen = set()
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        device = _decode_mount_path(parts[0])
+        mount = _decode_mount_path(parts[1])
+        fstype = parts[2].lower()
+        if fstype not in _MOUNT_FS_TYPES:
+            continue
+        if mount in seen or mount.startswith(("/snap", "/var/lib/docker", "/boot")):
+            continue
+        path = Path(mount)
+        if not path.is_dir():
+            continue
+        meta = info.get(mount, {})
+        external = (
+            mount.startswith(("/media/", "/run/media/", "/mnt/"))
+            or meta.get("tran") == "usb"
+            or bool(meta.get("removable"))
+        )
+        data_disk = mount in ("/home", "/data") or mount.startswith(("/home/", "/data/"))
+        if mount != "/" and not external and not data_disk:
+            continue
+        seen.add(mount)
+        total, free = _disk_usage(path)
+        volume = str(meta.get("label") or "").strip()
+        shown_fs = str(meta.get("fstype") or fstype).upper()
+        if mount == "/":
+            kind = "system"
+            label = "系统盘 (/)" + (f" · {volume}" if volume and volume not in ("rootfs", "bootfs") else "")
+            detail = f"{shown_fs} · 系统所在磁盘"
+        elif external:
+            kind = "external"
+            label = f"外接磁盘 · {volume or path.name or mount}"
+            detail = ("USB 移动磁盘" if meta.get("tran") == "usb" or meta.get("removable") else "外接存储") + f" · {shown_fs}"
+        else:
+            kind = "local"
+            label = f"数据盘 · {volume or path.name or mount}"
+            detail = f"{shown_fs} · {mount}"
+        disks.append({
+            "label": label, "path": mount, "kind": kind, "detail": detail,
+            "device": device, "total": total, "free": free,
+        })
+    disks.sort(key=lambda item: (0 if item["kind"] == "system" else 1, item["label"].casefold()))
+    return disks
 
 
 def _audio_count_in(directory: Path) -> int:
@@ -287,8 +458,9 @@ def _audio_count_in(directory: Path) -> int:
 def fs_list():
     raw = (request.args.get("path") or "").strip()
     roots = _shortcut_roots()
+    disks = _host_disks()
     if not raw:
-        return jsonify({"path": "", "parent": "", "roots": roots, "dirs": [], "audio_count": 0})
+        return jsonify({"path": "", "parent": "", "roots": roots, "disks": disks, "dirs": [], "audio_count": 0})
     target = Path(raw).expanduser()
     try:
         target = target.resolve()
@@ -325,6 +497,7 @@ def fs_list():
             "path": str(target),
             "parent": parent,
             "roots": roots,
+            "disks": disks,
             "dirs": dirs[:500],
             "audio_count": _audio_count_in(target),
             "truncated": len(dirs) > 500,
