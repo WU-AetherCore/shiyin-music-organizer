@@ -1884,3 +1884,34 @@ body.desktop-shell .desktop-close { display: grid; place-items: center; }
   .storage-picker-new { flex-wrap: wrap; }
   .storage-picker-new .input { flex-basis: 100%; }
 }
+
+/* ===== 导入文件弹窗 ===== */
+.import-modal-body { display: flex; flex-direction: column; gap: 10px; }
+.import-box {
+  padding: 12px 14px 11px; border: 1px solid rgba(255, 255, 255, .075);
+  border-radius: 14px; background: rgba(255, 255, 255, .018);
+}
+.import-box-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.import-box-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.import-box-sub { font-size: 11px; color: var(--dim); }
+.import-pick-row { position: relative; display: flex; align-items: center; gap: 9px; min-width: 0; }
+.import-pick-value {
+  display: block; flex: 1; min-width: 0; height: 42px; line-height: 40px;
+  padding: 0 13px; border: 1px solid var(--border); border-radius: 11px;
+  background: rgba(8, 12, 22, .55); color: var(--text); font-size: 12.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.import-pick-value.is-empty { color: var(--dim); }
+.import-pick-btn { flex: none; height: 42px; min-width: 96px; padding: 0 14px; border-radius: 11px; font-size: 12.5px; }
+.import-box .file-modal-note { margin: 9px 0 0; line-height: 1.65; }
+.import-options {
+  display: flex; flex-direction: column; gap: 10px;
+  margin-top: 2px; padding-top: 12px; border-top: 1px solid var(--border);
+}
+.import-options .import-field { margin-top: 0; }
+.import-file-input {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  border: 0; opacity: 0; overflow: hidden; white-space: nowrap;
+  clip: rect(0, 0, 0, 0); clip-path: inset(50%);
+}
+.import-modal-body .file-progress { margin-top: 2px; }

@@ -155,6 +155,7 @@ const state = {
   repeat: localStorage.getItem('morg.repeat') || 'list',
   shuffle: localStorage.getItem('morg.shuffle') === '1',
   folder: { path: '', parent: '', roots: [], dirs: [], audio_count: 0, mandatory: false },
+  uploadDraft: { folder: '', autoClassify: true, onlyExisting: true, classifyMode: 'artist_album', strategy: 'skip', picker: null },
   dirChoices: [],
   candidates: { data: null, kind: 'lyrics', trackId: 0, loading: false },
   trackDetail: null,
@@ -2272,28 +2273,64 @@ async function storageImportModal() {
   const selected = storageSelectedPaths();
   try {
     const dirs = (await api('/api/files/dirs')).dirs || [];
-    const options = dirs.map((item) => `<option value="${esc(item.path)}">${esc(item.name)}</option>`).join('');
-    openModal(`<div class="modal-head"><div><div class="modal-title">导入到音乐库</div><div class="modal-sub">把外接存储里的音频复制到当前曲库</div></div><button class="icon-btn modal-close" data-action="storage-import-cancel">${ICONS.close}</button></div>
+    state.dirChoices = dirs;
+    const options = dirOptionsHtml('', '音乐库根目录');
+    openModal(`<div class="modal-head"><div><div class="modal-title">导入到音乐库</div><div class="modal-sub">把外接存储里的音乐整理到当前曲库</div></div><button class="icon-btn modal-close" data-action="storage-import-cancel">${ICONS.close}</button></div>
       <div class="modal-body storage-transfer-modal">
         <label class="field"><span>导入来源</span><select class="select" id="storageImportSource"><option value="current" ${selected.length ? '' : 'selected'}>当前文件夹（${esc(st.path.split(/[\\/]/).pop() || st.path)}）</option>${selected.length ? `<option value="selected" selected>已选择的 ${selected.length} 项</option>` : ''}</select></label>
-        <label class="field"><span>放入音乐库文件夹</span><select class="select" id="storageImportDest">${options}</select></label>
-        <label class="field"><span>遇到重复内容</span><select class="select" id="storageImportStrategy"><option value="skip">智能跳过重复歌曲（推荐）</option><option value="rename">保留两份，自动改名</option><option value="overwrite">覆盖已有文件</option></select></label>
-        <label class="checkline" style="margin-top:10px"><input type="checkbox" id="storageImportAudioOnly"> 只导入音频、歌词和封面，忽略其他文件</label>
-        <p class="modal-note" style="margin-top:12px">按歌名和文件大小判断重复歌曲；导入完成后会自动扫描曲库。</p>
+        <label class="checkline"><input type="checkbox" id="storageImportAutoClassify" checked> 按歌曲标签自动分类到音乐库</label>
+        <div id="storageImportClassifyOptions">
+          <label class="field"><span>分类方式</span><select class="select" id="storageImportClassifyMode">
+            <option value="artist_album">歌手 / 专辑（推荐）</option>
+            <option value="artist">按歌手</option>
+            <option value="album">按专辑</option>
+            <option value="genre">按流派</option>
+            <option value="year">按年份</option>
+          </select></label>
+          <label class="checkline"><input type="checkbox" id="storageImportOnlyExisting" checked> 只放入已有文件夹，缺失时进入「其他」</label>
+        </div>
+        <div id="storageImportLegacyOptions" style="display:none">
+          <label class="field"><span>放入音乐库文件夹</span><select class="select" id="storageImportDest">${options}</select></label>
+          <label class="checkline"><input type="checkbox" id="storageImportAudioOnly"> 只导入音频、歌词和封面，忽略其他文件</label>
+        </div>
+        <label class="field"><span>遇到已有歌曲</span><select class="select" id="storageImportStrategy"><option value="skip">自动跳过已有歌曲（推荐）</option><option value="rename">保留两份，自动改名</option><option value="overwrite">覆盖已有文件</option></select></label>
+        <p class="modal-note" style="margin-top:12px">自动分类会从音乐库根目录按歌手 / 专辑整理，不再复制原来的文件夹结构；已有同名同大小，或同歌手 / 同专辑 / 同名的歌曲会自动跳过。导入完成后会自动扫描曲库。</p>
       </div>
       <div class="modal-foot"><span class="spacer"></span><button class="btn btn-ghost" data-action="storage-import-cancel">取消</button><button class="btn btn-primary" data-action="storage-import-submit">开始导入</button></div>`, { wide: false });
   } catch (err) { toast(err.message, 'err'); }
+}
+
+function updateStorageImportOptions() {
+  const auto = $('#storageImportAutoClassify');
+  if (!auto) return;
+  const classify = $('#storageImportClassifyOptions');
+  const legacy = $('#storageImportLegacyOptions');
+  if (classify) classify.style.display = auto.checked ? '' : 'none';
+  if (legacy) legacy.style.display = auto.checked ? 'none' : '';
 }
 
 async function storageImportSubmit() {
   const st = state.storage;
   const selected = storageSelectedPaths();
   const mode = $('#storageImportSource')?.value || 'current';
-  const dest = $('#storageImportDest')?.value || '';
+  const autoClassify = Boolean($('#storageImportAutoClassify')?.checked);
+  const classifyMode = $('#storageImportClassifyMode')?.value || 'artist_album';
+  const onlyExisting = Boolean($('#storageImportOnlyExisting')?.checked);
+  const dest = autoClassify ? '' : ($('#storageImportDest')?.value || '');
   const strategy = $('#storageImportStrategy')?.value || 'skip';
-  const audioOnly = Boolean($('#storageImportAudioOnly')?.checked);
+  const audioOnly = autoClassify ? false : Boolean($('#storageImportAudioOnly')?.checked);
   const sources = mode === 'selected' && selected.length ? selected.map((path) => ({ scope: 'external', path })) : [{ scope: 'external', path: st.path }];
-  const result = await startStorageTransfer({ sources, dest_scope: 'local', dest_path: dest, strategy, mode: 'copy', audio_only: audioOnly }, '导入音频到音乐库');
+  const result = await startStorageTransfer({
+    sources,
+    dest_scope: 'local',
+    dest_path: dest,
+    strategy,
+    mode: 'copy',
+    audio_only: audioOnly,
+    auto_classify: autoClassify,
+    classify_mode: classifyMode,
+    only_existing: onlyExisting,
+  }, '导入音频到音乐库');
   if (result) closeModal();
 }
 
@@ -3026,38 +3063,149 @@ async function fileTransferSubmit(copy) {
   } catch (err) { toast(err.message, 'err'); }
 }
 
+function resetUploadDraft() {
+  state.uploadDraft = { folder: '', autoClassify: true, onlyExisting: true, classifyMode: 'artist_album', strategy: 'skip', picker: null };
+}
+
 function fileUploadPrompt() {
+  const draft = state.uploadDraft || {};
+  const folder = draft.folder || '';
+  const autoClassify = draft.autoClassify !== false;
+  const classifyOptions = [
+    ['artist_album', '歌手 / 专辑（推荐）'],
+    ['artist', '按歌手'],
+    ['album', '按专辑'],
+    ['genre', '按流派'],
+    ['year', '按年份'],
+    ['keep', '保持当前文件夹'],
+  ].map(([value, label]) => `<option value="${value}" ${value === (draft.classifyMode || 'artist_album') ? 'selected' : ''}>${label}</option>`).join('');
+  const strategies = [
+    ['skip', '自动跳过已有歌曲（推荐）'],
+    ['rename', '保留两份，自动改名'],
+    ['overwrite', '覆盖已有文件'],
+  ].map(([value, label]) => `<option value="${value}" ${value === (draft.strategy || 'skip') ? 'selected' : ''}>${label}</option>`).join('');
   openModal(`
-    <div class="modal-head"><div><div class="modal-title">导入文件</div><div class="modal-sub">上传到 ${esc(state.files.path || '根目录')}</div></div><button class="icon-btn modal-close" data-action="modal-cancel">${ICONS.close}</button></div>
-    <div class="modal-body">
-      <input type="file" id="fileUploadInput" multiple accept="audio/*,.flac,.mp3,.m4a,.ogg,.opus,.wav,.aiff,.ape,.wv,.lrc,.jpg,.jpeg,.png,.webp,.txt,.nfo">
-      <p class="file-modal-note">支持音频、封面、.lrc 和文本；上传后会自动进入曲库索引。大文件请保持页面打开。</p>
-      <label class="checkline" style="margin-top:12px"><input type="checkbox" id="uploadAutoClassify" checked> 上传音频后自动分类</label>
-      <label class="checkline"><input type="checkbox" id="uploadOnlyExisting" checked> 只放入已有文件夹，缺失时进入「其他」</label>
-      <label class="field" id="uploadClassifyWrap" style="margin-top:8px"><span>分类方式</span>
-        <select class="select" id="uploadClassifyMode">
-          <option value="artist_album">歌手 / 专辑</option>
-          <option value="artist">按歌手</option>
-          <option value="album">按专辑</option>
-          <option value="genre">按流派</option>
-          <option value="year">按年份</option>
-          <option value="keep">保持当前文件夹</option>
-        </select>
-      </label>
+    <div class="modal-head"><div><div class="modal-title">导入文件</div><div class="modal-sub" id="uploadModalSub">${folder ? '从电脑文件夹 / 磁盘直接导入' : `上传到 ${esc(state.files.path || '根目录')}`}</div></div><button class="icon-btn modal-close" data-action="modal-cancel">${ICONS.close}</button></div>
+    <div class="modal-body import-modal-body">
+      <section class="import-box">
+        <div class="import-box-head"><span class="import-box-title">选择文件</span><span class="import-box-sub">可多选，上传到当前文件夹</span></div>
+        <div class="import-pick-row">
+          <input type="file" id="fileUploadInput" class="import-file-input" multiple accept="audio/*,.flac,.mp3,.m4a,.ogg,.opus,.wav,.aiff,.ape,.wv,.lrc,.jpg,.jpeg,.png,.webp,.txt,.nfo">
+          <label for="fileUploadInput" class="btn btn-ghost import-pick-btn">选择文件</label>
+          <span class="import-pick-value is-empty" id="fileUploadNames">未选择任何文件</span>
+        </div>
+        <p class="file-modal-note">支持音频、封面、.lrc 和文本；上传后会自动进入曲库索引。大文件请保持页面打开。</p>
+      </section>
+      <section class="import-box">
+        <div class="import-box-head"><span class="import-box-title">选择文件夹 / 磁盘</span><span class="import-box-sub">整个文件夹直接导入，无需上传</span></div>
+        <div class="import-pick-row">
+          <div class="import-pick-value ${folder ? '' : 'is-empty'}" id="uploadFolderPath" title="${esc(folder)}">${esc(folder || '尚未选择文件夹')}</div>
+          <button type="button" class="btn btn-ghost import-pick-btn" data-action="upload-pick-folder">选择文件夹</button>
+        </div>
+        <p class="file-modal-note">里面的歌曲会按标签自动分类到音乐库，已有歌曲自动跳过；适合一次导入几百首。</p>
+      </section>
+      <div class="import-options">
+        <label class="checkline"><input type="checkbox" id="uploadAutoClassify" ${autoClassify ? 'checked' : ''}> 导入音频后自动分类</label>
+        <div id="uploadClassifyWrap" style="display:${autoClassify ? '' : 'none'}">
+          <label class="checkline"><input type="checkbox" id="uploadOnlyExisting" ${draft.onlyExisting !== false ? 'checked' : ''}> 只放入已有文件夹，缺失时进入「其他」</label>
+          <label class="field import-field" style="margin-top:10px"><span>分类方式</span><select class="select" id="uploadClassifyMode">${classifyOptions}</select></label>
+        </div>
+        <label class="field import-field"><span>遇到已有歌曲</span><select class="select" id="uploadStrategy">${strategies}</select></label>
+      </div>
       <div class="file-progress" id="fileUploadProgress" style="display:none"><span></span></div>
       <div id="fileUploadStatus" class="file-modal-note"></div>
     </div>
-    <div class="modal-foot"><div class="spacer"></div><button class="btn btn-ghost" data-action="modal-cancel">取消</button><button class="btn btn-primary" data-action="file-upload-submit">开始上传</button></div>`);
+    <div class="modal-foot"><div class="spacer"></div><button class="btn btn-ghost" data-action="modal-cancel">取消</button><button class="btn btn-primary" id="fileUploadSubmitBtn" data-action="file-upload-submit">${folder ? '开始导入' : '开始上传'}</button></div>`);
 }
 
-function fileUploadSubmit() {
+function uploadDraftFromForm() {
+  const draft = state.uploadDraft || (state.uploadDraft = {});
+  if ($('#uploadAutoClassify')) draft.autoClassify = Boolean($('#uploadAutoClassify').checked);
+  if ($('#uploadOnlyExisting')) draft.onlyExisting = Boolean($('#uploadOnlyExisting').checked);
+  if ($('#uploadClassifyMode')) draft.classifyMode = $('#uploadClassifyMode').value || 'artist_album';
+  if ($('#uploadStrategy')) draft.strategy = $('#uploadStrategy').value || 'skip';
+  return draft;
+}
+
+async function openUploadFolderPicker() {
+  const draft = uploadDraftFromForm();
+  try {
+    const data = await api('/api/fs/list');
+    draft.picker = { roots: data.roots || [], dirs: [], path: '', parent: '', audio_count: 0 };
+    if (draft.folder) await uploadFolderLoad(draft.folder);
+    else renderUploadFolderPicker();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function uploadFolderLoad(path) {
+  const draft = state.uploadDraft;
+  if (!draft) return;
+  try {
+    const data = await api(`/api/fs/list?path=${encodeURIComponent(path)}`);
+    draft.picker = { ...(draft.picker || {}), ...data };
+    renderUploadFolderPicker();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function renderUploadFolderPicker() {
+  const draft = state.uploadDraft;
+  const picker = draft && draft.picker;
+  if (!picker) return;
+  const roots = (picker.roots || []).map((r) => `<button class="folder-root" data-action="upload-folder-root" data-path="${esc(r.path)}">${esc(r.label)}</button>`).join('');
+  const dirs = (picker.dirs || []).map((d) => `
+    <div class="folder-entry" data-action="upload-folder-enter" data-path="${esc(d.path)}">
+      ${ICONS.folder}
+      <span class="fname">${esc(d.name)}</span>
+      <span class="fcount">${d.audio_count ? d.audio_count + ' 首音乐' : ''}</span>
+    </div>`).join('') || '<div class="folder-empty">这里没有子文件夹</div>';
+  openModal(`
+    <div class="modal-head"><div><div class="modal-title">选择要导入的文件夹 / 磁盘</div><div class="modal-sub">整个文件夹会自动包含子文件夹，已有歌曲自动跳过</div></div><button class="icon-btn modal-close" data-action="upload-folder-cancel">${ICONS.close}</button></div>
+    <div class="modal-body">
+      <div class="folder-current">${esc(picker.path || '请选择下方快捷位置，或直接输入路径')}</div>
+      <div class="folder-roots">${roots}</div>
+      <div class="folder-list">${dirs}</div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input class="input" id="uploadFolderManual" placeholder="也可以直接输入绝对路径，例如 G:\WU音乐" value="${esc(picker.path || '')}">
+        <button class="btn btn-ghost btn-sm" data-action="upload-folder-up" ${picker.parent ? '' : 'disabled'}>上级</button>
+      </div>
+      <div class="modal-note" style="margin-top:12px">当前目录直接包含 <strong style="color:var(--text)">${picker.audio_count || 0}</strong> 首音乐（子文件夹会自动包含）。</div>
+    </div>
+    <div class="modal-foot"><span class="modal-note">选择整个磁盘（如 G:\）也可以。</span><span class="spacer"></span><button class="btn btn-ghost" data-action="upload-folder-cancel">取消</button><button class="btn btn-primary" data-action="upload-folder-use">使用此文件夹</button></div>`, { wide: true });
+}
+
+async function uploadFolderUse() {
+  const draft = state.uploadDraft;
+  if (!draft) return;
+  const manual = $('#uploadFolderManual') ? $('#uploadFolderManual').value.trim() : '';
+  const path = manual || (draft.picker && draft.picker.path) || '';
+  if (!path) { toast('请选择文件夹', 'err'); return; }
+  try {
+    const data = await api(`/api/fs/list?path=${encodeURIComponent(path)}`);
+    draft.folder = data.path || path;
+    closeModal();
+    fileUploadPrompt();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function uploadFolderCancel() {
+  closeModal();
+  fileUploadPrompt();
+}
+
+async function fileUploadSubmit() {
+  const draft = state.uploadDraft || {};
+  if (draft.folder) {
+    await submitUploadFolder(draft.folder);
+    return;
+  }
   const input = $('#fileUploadInput');
-  if (!input || !input.files || !input.files.length) { toast('请选择文件', 'err'); return; }
+  if (!input || !input.files || !input.files.length) { toast('请选择文件或文件夹', 'err'); return; }
   const form = new FormData();
   form.append('path', state.files.path || '');
   form.append('auto_classify', $('#uploadAutoClassify')?.checked ? '1' : '0');
   form.append('only_existing', $('#uploadOnlyExisting')?.checked ? '1' : '0');
   form.append('classify_mode', $('#uploadClassifyMode')?.value || 'artist_album');
+  form.append('strategy', $('#uploadStrategy')?.value || 'skip');
   Array.from(input.files).forEach((file) => form.append('files', file));
   const bar = $('#fileUploadProgress');
   const status = $('#fileUploadStatus');
@@ -3075,10 +3223,11 @@ function fileUploadSubmit() {
     try { data = JSON.parse(xhr.responseText || '{}'); } catch (err) { /* ignore */ }
     if (xhr.status >= 200 && xhr.status < 300 && data.ok !== false) {
       const saved = (data.saved || []).length;
+      const skipped = (data.skipped || []).length;
       const errors = data.errors || [];
       const warnings = data.warnings || [];
       closeModal();
-      toast(`已导入 ${saved} 个文件${errors.length ? `，${errors.length} 个失败` : ''}${warnings.length ? `，${warnings.length} 个未分类` : ''}`, (errors.length || warnings.length) ? 'err' : 'ok');
+      toast(`已导入 ${saved} 个文件${skipped ? `，跳过已有 ${skipped} 个` : ''}${errors.length ? `，${errors.length} 个失败` : ''}${warnings.length ? `，${warnings.length} 个未分类` : ''}`, (errors.length || warnings.length) ? 'err' : 'ok');
       await loadFiles(); loadOverview().catch(() => {});
     } else {
       if (status) status.textContent = data.error || '上传失败';
@@ -3087,6 +3236,29 @@ function fileUploadSubmit() {
   };
   xhr.onerror = () => { if (status) status.textContent = '网络错误'; toast('上传失败', 'err'); };
   xhr.send(form);
+}
+
+async function submitUploadFolder(folder) {
+  const draft = uploadDraftFromForm();
+  const autoClassify = draft.autoClassify !== false;
+  const classifyMode = draft.classifyMode || 'artist_album';
+  const onlyExisting = draft.onlyExisting !== false;
+  const strategy = draft.strategy || 'skip';
+  const result = await startStorageTransfer({
+    sources: [{ scope: 'host', path: folder }],
+    dest_scope: 'local',
+    dest_path: autoClassify ? '' : (state.files.path || ''),
+    strategy,
+    mode: 'copy',
+    audio_only: true,
+    auto_classify: autoClassify,
+    classify_mode: classifyMode,
+    only_existing: onlyExisting,
+  }, autoClassify ? '按标签导入到音乐库' : '导入文件夹到音乐库');
+  if (result) {
+    closeModal();
+    resetUploadDraft();
+  }
 }
 
 function fileExportModal() {
@@ -6283,10 +6455,27 @@ async function handleAction(action, el, event) {
       await fileRefresh();
       break;
     case 'file-upload':
+      resetUploadDraft();
       fileUploadPrompt();
       break;
     case 'file-upload-submit':
-      fileUploadSubmit();
+      await fileUploadSubmit();
+      break;
+    case 'upload-pick-folder':
+      await openUploadFolderPicker();
+      break;
+    case 'upload-folder-root':
+    case 'upload-folder-enter':
+      await uploadFolderLoad(el.dataset.path || '');
+      break;
+    case 'upload-folder-up':
+      if (state.uploadDraft?.picker?.parent) await uploadFolderLoad(state.uploadDraft.picker.parent);
+      break;
+    case 'upload-folder-use':
+      await uploadFolderUse();
+      break;
+    case 'upload-folder-cancel':
+      uploadFolderCancel();
       break;
     case 'file-export':
       fileExportModal();
@@ -6754,6 +6943,40 @@ function bindEvents() {
     if (target.id === 'uploadAutoClassify') {
       const wrap = $('#uploadClassifyWrap');
       if (wrap) wrap.style.display = target.checked ? '' : 'none';
+      return;
+    }
+    if (target.id === 'storageImportAutoClassify') {
+      updateStorageImportOptions();
+      return;
+    }
+    if (target.id === 'fileUploadInput') {
+      const files = target.files ? Array.from(target.files) : [];
+      if (files.length) {
+        if (state.uploadDraft) state.uploadDraft.folder = '';
+        const folderLabel = $('#uploadFolderPath');
+        if (folderLabel) {
+          folderLabel.textContent = '尚未选择文件夹';
+          folderLabel.title = '';
+          folderLabel.classList.add('is-empty');
+        }
+        const names = $('#fileUploadNames');
+        if (names) {
+          names.textContent = files.length === 1 ? files[0].name : `${files[0].name} 等 ${files.length} 个文件`;
+          names.title = files.map((file) => file.name).join('\n');
+          names.classList.remove('is-empty');
+        }
+        const button = $('#fileUploadSubmitBtn');
+        if (button) button.textContent = '开始上传';
+        const sub = $('#uploadModalSub');
+        if (sub) sub.textContent = `上传到 ${state.files.path || '根目录'}`;
+      } else {
+        const names = $('#fileUploadNames');
+        if (names) {
+          names.textContent = '未选择任何文件';
+          names.title = '';
+          names.classList.add('is-empty');
+        }
+      }
       return;
     }
     if (target.id === 'exportFormat') {

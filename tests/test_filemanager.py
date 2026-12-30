@@ -102,6 +102,23 @@ def test_upload_reuses_existing_artist_folder(env):
     assert path == "周杰伦/导入测试2.flac", path
 
 
+def test_upload_skip_strategy_skips_existing_song(env):
+    fm = _manager(env)
+    source = env["music"] / "晴天 - 周杰伦.flac"
+    storage = FileStorage(stream=io.BytesIO(source.read_bytes()), filename="晴天副本.flac")
+    result = fm.save_uploads(
+        "",
+        [storage],
+        auto_classify=True,
+        classify_mode="artist_album",
+        strategy="skip",
+    )
+    assert not result["saved"], result
+    assert result["skipped"], result
+    assert "已有" in result["skipped"][0]["reason"], result
+    assert not (env["music"] / "其他" / "晴天副本.flac").exists()
+
+
 def test_organize_keep_artists(env):
     fm = _manager(env)
     preview = fm.preview_organize("artist_album", keep_artists="周杰伦")

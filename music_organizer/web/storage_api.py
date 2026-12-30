@@ -119,6 +119,9 @@ def preview_transfer():
             str(data.get("strategy") or "skip"),
             str(data.get("mode") or "copy"),
             bool(data.get("audio_only")),
+            bool(data.get("auto_classify")),
+            str(data.get("classify_mode") or "artist_album"),
+            data.get("only_existing", True) not in (False, 0, "0", "false", "off"),
         )
         return jsonify({
             "ok": True, "sources": plan["sources"], "files": plan["files"], "bytes": plan["bytes"],
@@ -141,6 +144,9 @@ def start_transfer():
             str(data.get("strategy") or "skip"),
             str(data.get("mode") or "copy"),
             bool(data.get("audio_only")),
+            bool(data.get("auto_classify")),
+            str(data.get("classify_mode") or "artist_album"),
+            data.get("only_existing", True) not in (False, 0, "0", "false", "off"),
         )
         plan["label"] = str(data.get("label") or "").strip()[:80]
         if not plan["tasks"]:

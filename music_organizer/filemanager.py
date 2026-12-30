@@ -23,7 +23,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from . import audio, db, scanner
 from .config import Config
 from .paths import AppPaths, get_paths
-from .textutil import clean_spaces, parse_filename, safe_filename
+from .importing import identity_from_meta, library_identity_keys
+from .textutil import clean_spaces, normalize_key, parse_filename, safe_filename
 
 AUDIO_EXTS = set(audio.READABLE_EXTS)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"}
@@ -472,16 +473,22 @@ class FileManager:
         auto_classify: bool = True,
         classify_mode: str = "artist_album",
         only_existing: bool = True,
+        strategy: str = "rename",
     ) -> Dict[str, Any]:
+        if strategy not in ("skip", "rename", "overwrite"):
+            raise FileManagerError("未知的重复文件处理方式")
         with self._lock:
             self._ensure_original()
             destination = self._resolve(dir_rel, must_exist=True, must_dir=True)
             if not os.access(destination, os.W_OK):
                 raise FileManagerError("当前文件夹没有写入权限")
             saved = []
+            skipped = []
             errors = []
             warnings = []
             inverses = []
+            name_index = self.existing_audio_name_size_index() if strategy == "skip" else set()
+            identity_keys = library_identity_keys(self.paths) if strategy == "skip" else set()
             for storage in files:
                 original_name = getattr(storage, "filename", "") or "上传文件"
                 name = self._safe_name(original_name, "上传文件")
@@ -489,14 +496,12 @@ class FileManager:
                 if ext not in UPLOAD_EXTS:
                     errors.append({"name": original_name, "error": "不支持的文件类型"})
                     continue
-                target = self._unique_target(destination / name)
-                temp = target.with_name(target.name + ".uploading")
+                temp = destination / f".morg-upload-{uuid.uuid4().hex}{ext}"
                 try:
                     storage.save(str(temp))
                     if not temp.is_file() or temp.stat().st_size <= 0:
                         raise FileManagerError("空文件")
-                    os.replace(temp, target)
-                    os.chmod(target, 0o644)
+                    os.chmod(temp, 0o644)
                 except Exception as exc:
                     try:
                         temp.unlink(missing_ok=True)
@@ -504,31 +509,84 @@ class FileManager:
                         pass
                     errors.append({"name": original_name, "error": str(exc)[:200]})
                     continue
-                final_target = target
-                classified = False
-                if auto_classify and ext in AUDIO_EXTS and classify_mode != "keep":
+                try:
+                    size = temp.stat().st_size
+                    candidate = destination / name
+                    classified = False
+                    warning = ""
+                    want_meta = ext in AUDIO_EXTS and ((auto_classify and classify_mode != "keep") or strategy == "skip")
+                    meta = None
+                    if want_meta:
+                        try:
+                            meta = audio.read_meta(temp)
+                        except Exception:
+                            meta = {}
+                    if auto_classify and ext in AUDIO_EXTS and classify_mode != "keep":
+                        try:
+                            classified_target = self._auto_classify_target(
+                                temp, classify_mode, only_existing=only_existing, display_name=name, meta=meta
+                            )
+                            if classified_target != candidate:
+                                candidate = classified_target
+                                classified = True
+                        except Exception as exc:
+                            warning = f"自动分类失败，保留当前位置：{str(exc)[:160]}"
+                    identity = None
+                    if strategy == "skip" and ext in AUDIO_EXTS and meta is not None:
+                        identity = identity_from_meta(Path(name), meta)
+                    if strategy == "skip":
+                        reason = ""
+                        if candidate.exists():
+                            reason = "目标位置已存在同名文件"
+                        elif ext in AUDIO_EXTS and (normalize_key(Path(name).stem), size) in name_index:
+                            reason = "音乐库已有同名同大小歌曲"
+                        elif identity is not None and identity in identity_keys:
+                            reason = "音乐库已有同歌手、同专辑、同名歌曲"
+                        if reason:
+                            skipped.append({"name": original_name, "reason": reason})
+                            try:
+                                temp.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                            continue
+                    if candidate.exists():
+                        if candidate.is_dir():
+                            raise FileManagerError("目标位置是文件夹")
+                        if strategy == "rename":
+                            candidate = self._unique_target(candidate)
+                    candidate.parent.mkdir(parents=True, exist_ok=True)
+                    if candidate.exists() and strategy == "overwrite":
+                        os.replace(str(temp), str(candidate))
+                    else:
+                        if candidate.exists():
+                            candidate = self._unique_target(candidate)
+                        shutil.move(str(temp), str(candidate))
+                    os.chmod(candidate, 0o644)
+                    if warning:
+                        warnings.append({"name": original_name, "error": warning})
+                    if strategy == "skip" and ext in AUDIO_EXTS:
+                        name_index.add((normalize_key(candidate.stem), size))
+                        if identity is not None:
+                            identity_keys.add(identity)
+                    inverses.append({"op": "trash", "path": self._rel(candidate)})
+                    self._scan_audio_under(candidate)
+                    saved.append(
+                        {
+                            "name": candidate.name,
+                            "path": self._rel(candidate),
+                            "size": size,
+                            "classified": classified,
+                        }
+                    )
+                except Exception as exc:
                     try:
-                        classified_target = self._auto_classify_target(target, classify_mode, only_existing=only_existing)
-                        if classified_target != target:
-                            classified_target.parent.mkdir(parents=True, exist_ok=True)
-                            final_target = self._unique_target(classified_target)
-                            shutil.move(str(target), str(final_target))
-                            classified = True
-                    except Exception as exc:
-                        warnings.append({"name": original_name, "error": f"自动分类失败，保留当前位置：{str(exc)[:160]}"})
-                inverses.append({"op": "trash", "path": self._rel(final_target)})
-                self._scan_audio_under(final_target)
-                saved.append(
-                    {
-                        "name": final_target.name,
-                        "path": self._rel(final_target),
-                        "size": final_target.stat().st_size,
-                        "classified": classified,
-                    }
-                )
+                        temp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    errors.append({"name": original_name, "error": str(exc)[:200]})
             if inverses:
                 self._record("导入文件", f"上传 {len(saved)} 个文件" + ("（自动分类）" if auto_classify else ""), inverses)
-            return {"saved": saved, "errors": errors, "warnings": warnings}
+            return {"saved": saved, "skipped": skipped, "errors": errors, "warnings": warnings}
 
     @staticmethod
     def _norm_folder_name(value: str) -> str:
@@ -536,11 +594,11 @@ class FileManager:
         text = re.sub(r"^\s*\d{1,3}\s*[-._、]\s*", "", text)
         return re.sub(r"\s+", "", text)
 
-    def _existing_artist_folder(self, artist: str) -> Optional[Path]:
+    def _existing_artist_folder(self, artist: str, root: Optional[Path] = None) -> Optional[Path]:
         wanted = self._norm_folder_name(artist)
         if not wanted or wanted in ("未知歌手", "其他"):
             return None
-        root = self._root()
+        root = Path(root) if root is not None else self._root()
         for folder in root.iterdir():
             if not folder.is_dir() or folder.name.startswith(".") or folder.name in ("其他", "Exports", "导出"):
                 continue
@@ -549,26 +607,58 @@ class FileManager:
                 return folder
         return None
 
-    def _other_folder(self) -> Path:
-        other = self._root() / "其他"
+    def _other_folder(self, root: Optional[Path] = None) -> Path:
+        base = Path(root) if root is not None else self._root()
+        other = base / "其他"
         other.mkdir(parents=True, exist_ok=True)
         return other
 
-    def _auto_classify_target(self, path: Path, mode: str, only_existing: bool = True) -> Path:
+    def classify_target(
+        self,
+        path: Path,
+        mode: str,
+        only_existing: bool = True,
+        root: Optional[Path] = None,
+        display_name: Optional[str] = None,
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Path:
+        """计算刚上传/准备导入音频的自动分类目标路径。"""
+        return self._auto_classify_target(
+            path,
+            mode,
+            only_existing=only_existing,
+            root=root,
+            display_name=display_name,
+            meta=meta,
+        )
+
+    def _auto_classify_target(
+        self,
+        path: Path,
+        mode: str,
+        only_existing: bool = True,
+        root: Optional[Path] = None,
+        display_name: Optional[str] = None,
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Path:
         """按标签/文件名给刚上传的音频选一个目录。
 
         only_existing=True 时不新建歌手/专辑目录：优先放进已有的歌手目录，
         找不到对应目录就放进 ``其他``。
         """
-        meta: Dict[str, Any] = {}
-        try:
-            meta = audio.read_meta(path)
-        except Exception:
-            pass
+        base = Path(root) if root is not None else self._root()
+        name = display_name or path.name
+        if meta is None:
+            meta = {}
+            try:
+                meta = audio.read_meta(path)
+            except Exception:
+                pass
+        meta = dict(meta)
         if not meta.get("artist") or not meta.get("title"):
-            guessed = parse_filename(path.name, path.parent.name)
+            guessed = parse_filename(name, path.parent.name)
             if not meta.get("title"):
-                meta["title"] = guessed.get("title") or path.stem
+                meta["title"] = guessed.get("title") or Path(name).stem
             if not meta.get("artist"):
                 meta["artist"] = guessed.get("artist") or "未知歌手"
         if not meta.get("album"):
@@ -587,28 +677,44 @@ class FileManager:
                 return path
             folder = self._render(template, values, "未分类")
             parts = [self._safe_name(part, "未分类") for part in folder.replace("\\", "/").split("/") if part.strip()]
-            target_dir = self._root().joinpath(*parts) if parts else self._root()
-            return target_dir / path.name
+            target_dir = base.joinpath(*parts) if parts else base
+            return target_dir / name
 
-        artist_dir = self._existing_artist_folder(values["artist"])
+        artist_dir = self._existing_artist_folder(values["artist"], root=base)
         if mode in ("artist", "artist_album") and artist_dir is not None:
             if mode == "artist_album":
                 album_key = self._norm_folder_name(values["album"])
                 for child in artist_dir.iterdir():
                     if child.is_dir() and self._norm_folder_name(child.name) == album_key:
-                        return child / path.name
-            return artist_dir / path.name
+                        return child / name
+            return artist_dir / name
         if mode in ("album", "genre", "year"):
             key = self._norm_folder_name(values.get(mode) or "")
             if key:
-                for folder in self._root().iterdir():
+                for folder in base.iterdir():
                     if folder.is_dir() and not folder.name.startswith(".") and folder.name not in ("其他", "导出", "Exports"):
                         if self._norm_folder_name(folder.name) == key:
-                            return folder / path.name
+                            return folder / name
                         for child in folder.iterdir():
                             if child.is_dir() and self._norm_folder_name(child.name) == key:
-                                return child / path.name
-        return self._other_folder() / path.name
+                                return child / name
+        return self._other_folder(root=base) / name
+
+    def existing_audio_name_size_index(self) -> set:
+        """当前曲库中 (归一化文件名, 文件大小) 集合，用于跳过完全相同的音频。"""
+        index = set()
+        root = self._root()
+        for current, dirs, files in os.walk(str(root)):
+            dirs[:] = [name for name in dirs if not name.startswith(".")]
+            for filename in files:
+                if Path(filename).suffix.lower() not in AUDIO_EXTS:
+                    continue
+                path = Path(current) / filename
+                try:
+                    index.add((normalize_key(path.stem), path.stat().st_size))
+                except OSError:
+                    pass
+        return index
 
     def export_files(
         self,

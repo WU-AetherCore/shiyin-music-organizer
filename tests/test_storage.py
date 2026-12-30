@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import shutil
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from music_organizer import storage
+from music_organizer import audio, storage
 
 
 def _wait(transfer_id: str, timeout: float = 15.0):
@@ -447,3 +448,58 @@ def test_cancel_running_transfer_sets_stop_flag(env):
     finally:
         with storage._TRANSFER_LOCK:
             storage.TRANSFERS.pop(transfer_id, None)
+
+
+def test_import_auto_classifies_into_existing_artist_album_and_skips_existing(env, external, service):
+    album_dir = env["music"] / "周杰伦" / "叶惠美"
+    album_dir.mkdir(parents=True, exist_ok=True)
+    source_dir = external / "WU音乐" / "01-周杰伦" / "叶惠美"
+    source_dir.mkdir(parents=True, exist_ok=True)
+
+    # 内容与曲库已有歌曲相同但改了文件名：应通过标签身份被识别并跳过。
+    shutil.copy2(env["music"] / "晴天 - 周杰伦.flac", source_dir / "晴天副本.flac")
+    new_song = source_dir / "全新歌曲.flac"
+    shutil.copy2(env["music"] / "晴天 - 周杰伦.flac", new_song)
+    audio.update_media(new_song, tags={"title": "全新歌曲", "artist": "周杰伦", "album": "叶惠美"})
+
+    plan = service.plan(
+        [{"scope": "external", "path": str(source_dir)}],
+        "local",
+        "",
+        strategy="skip",
+        mode="copy",
+        audio_only=False,
+        auto_classify=True,
+        classify_mode="artist_album",
+        only_existing=True,
+    )
+    targets = [Path(task["target"]) for task in plan["tasks"] if not task.get("directory")]
+    assert album_dir / "全新歌曲.flac" in targets, targets
+    assert all("WU音乐" not in str(target) for target in targets), targets
+    assert not any(task.get("directory") for task in plan["tasks"])
+    assert any("晴天副本.flac" in item["name"] and "已有" in item["reason"] for item in plan["skipped"]), plan["skipped"]
+    assert plan["auto_classify"] is True
+
+
+def test_host_folder_import_creates_classified_folders_and_skips_existing(env, service):
+    source_dir = env["music"].parent / "G-WU音乐"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(env["music"] / "晴天 - 周杰伦.flac", source_dir / "晴天副本.flac")
+    new_song = source_dir / "新歌.flac"
+    shutil.copy2(env["music"] / "晴天 - 周杰伦.flac", new_song)
+    audio.update_media(new_song, tags={"title": "新歌", "artist": "新歌手", "album": "新专辑"})
+
+    plan = service.plan(
+        [{"scope": "host", "path": str(source_dir)}],
+        "local",
+        "",
+        strategy="skip",
+        mode="copy",
+        audio_only=False,
+        auto_classify=True,
+        classify_mode="artist_album",
+        only_existing=False,
+    )
+    targets = [Path(task["target"]) for task in plan["tasks"] if not task.get("directory")]
+    assert env["music"] / "新歌手" / "新专辑" / "新歌.flac" in targets, targets
+    assert any("晴天副本.flac" in item["name"] and "已有" in item["reason"] for item in plan["skipped"]), plan["skipped"]

@@ -15,8 +15,9 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from . import jobs
-from .filemanager import AUDIO_EXTS, IMAGE_EXTS, TEXT_EXTS
+from . import audio, jobs
+from .filemanager import AUDIO_EXTS, IMAGE_EXTS, TEXT_EXTS, FileManager
+from .importing import identity_from_meta, library_identity_keys
 from .textutil import normalize_key, safe_filename
 
 TRANSFERS: Dict[str, Dict[str, Any]] = {}
@@ -259,13 +260,17 @@ def _unique_target(target: Path) -> Path:
         index += 1
 
 
-def _unique_group_target(target: Path, companion_suffixes: Iterable[str]) -> Path:
+def _unique_group_target(target: Path, companion_suffixes: Iterable[str], reserved: Optional[set] = None) -> Path:
     suffixes = {str(suffix).lower() for suffix in companion_suffixes if suffix}
+    reserved = reserved or set()
 
     def is_free(candidate: Path) -> bool:
-        if candidate.exists():
+        if candidate.exists() or str(candidate) in reserved:
             return False
-        return not any(candidate.with_suffix(suffix).exists() for suffix in suffixes)
+        return not any(
+            candidate.with_suffix(suffix).exists() or str(candidate.with_suffix(suffix)) in reserved
+            for suffix in suffixes
+        )
 
     if is_free(target):
         return target
@@ -339,6 +344,21 @@ class StorageService:
             raise StorageError("路径超出音乐目录")
         if must_exist and not target.exists():
             raise StorageError("文件或文件夹不存在")
+        return target
+
+    def resolve_host(self, path: str, must_exist: bool = False) -> Path:
+        raw = str(path or "").strip()
+        if not raw:
+            raise StorageError("请选择要导入的文件夹")
+        target = Path(raw).expanduser()
+        if not target.is_absolute():
+            raise StorageError("本机文件夹必须是绝对路径")
+        try:
+            target = target.resolve()
+        except OSError as exc:
+            raise StorageError("路径无法解析") from exc
+        if must_exist and not target.exists():
+            raise StorageError("文件夹不存在")
         return target
 
     def devices(self) -> List[Dict[str, Any]]:
@@ -580,6 +600,8 @@ class StorageService:
             return self.resolve_local(path, must_exist=must_exist)
         if scope == "external":
             return self.resolve_external(path, must_exist=must_exist)
+        if scope == "host":
+            return self.resolve_host(path, must_exist=must_exist)
         raise StorageError("未知的来源类型")
 
     def _walk_sources(self, sources: Sequence[Dict[str, Any]]) -> List[Tuple[Path, Path]]:
@@ -616,11 +638,16 @@ class StorageService:
         strategy: str = "skip",
         mode: str = "copy",
         audio_only: bool = False,
+        auto_classify: bool = False,
+        classify_mode: str = "artist_album",
+        only_existing: bool = True,
     ) -> Dict[str, Any]:
         if strategy not in ("skip", "overwrite", "rename"):
             raise StorageError("未知的重复文件处理方式")
         if mode not in ("copy", "move"):
             raise StorageError("未知的传输方式")
+        if classify_mode not in ("artist_album", "artist", "album", "genre", "year", "keep"):
+            raise StorageError("未知的分类方式")
         dest = self._resolve_scope(dest_scope, dest_path, must_exist=False)
         if dest.exists():
             if not dest.is_dir():
@@ -647,6 +674,37 @@ class StorageService:
             index_root = self._external_root(dest)
         else:
             index_root = self.music_root()
+        classifier = None
+        if auto_classify and dest_scope == "local" and classify_mode != "keep":
+            classifier = FileManager(self.config, self.paths)
+        source_scopes = {
+            str(item.get("scope") or "external")
+            for item in sources
+            if isinstance(item, dict)
+        }
+        identity_keys = None
+        if strategy == "skip" and dest_scope == "local" and "local" not in source_scopes:
+            identity_keys = library_identity_keys(self.paths)
+        identity_cache: Dict[Path, Optional[Tuple[str, str, str, int]]] = {}
+        meta_cache: Dict[Path, Dict[str, Any]] = {}
+
+        def get_meta(source: Path) -> Dict[str, Any]:
+            cached = meta_cache.get(source)
+            if cached is None:
+                try:
+                    cached = audio.read_meta(source)
+                except Exception:
+                    cached = {}
+                meta_cache[source] = cached
+            return cached
+
+        def get_identity(source: Path) -> Optional[Tuple[str, str, str, int]]:
+            if identity_keys is None:
+                return None
+            if source not in identity_cache:
+                identity_cache[source] = identity_from_meta(source, get_meta(source))
+            return identity_cache[source]
+
         # 对目标设备/曲库建立音频索引，用于“智能跳过重复歌曲”
         excluded_dirs = {path for path in source_paths if path.is_dir()}
         excluded_files = {path for path in source_paths if path.is_file()}
@@ -669,6 +727,7 @@ class StorageService:
                     except OSError:
                         pass
         tasks: List[Dict[str, Any]] = []
+        planned_targets: set = set()
         skipped: List[Dict[str, Any]] = []
         total_bytes = 0
         dir_tasks: List[Tuple[Path, Path]] = []
@@ -707,9 +766,14 @@ class StorageService:
         def add_file_task(source: Path, target: Path, size: int, is_audio: bool = False) -> None:
             nonlocal total_bytes
             tasks.append({"source": str(source), "target": str(target), "size": size, "move": mode == "move"})
+            planned_targets.add(str(target))
             total_bytes += size
             if is_audio:
                 audio_index.add((_stem_key(source.name), size))
+                if identity_keys is not None:
+                    ident = get_identity(source)
+                    if ident is not None:
+                        identity_keys.add(ident)
 
         for source, rel in audio_rows:
             key = group_key(source)
@@ -720,12 +784,29 @@ class StorageService:
                 key_outcomes.append(None)
                 continue
             target = dest / rel
+            if classifier is not None:
+                try:
+                    target = classifier.classify_target(
+                        source,
+                        classify_mode,
+                        only_existing=only_existing,
+                        root=dest,
+                        meta=get_meta(source),
+                    )
+                except Exception:
+                    target = dest / rel
             reason = ""
             if strategy == "skip":
-                if (_stem_key(source.name), size) in audio_index:
-                    reason = "目标设备已有同名同大小歌曲"
-                elif target.exists():
+                if target.exists():
                     reason = "目标位置已存在同名文件"
+                elif str(target) in planned_targets:
+                    reason = "本次导入中已有同名目标文件"
+                elif (_stem_key(source.name), size) in audio_index:
+                    reason = "目标设备已有同名同大小歌曲"
+                elif identity_keys is not None:
+                    ident = get_identity(source)
+                    if ident is not None and ident in identity_keys:
+                        reason = "音乐库已有同歌手、同专辑、同名歌曲"
             if reason:
                 skipped.append({"name": source.name, "reason": reason})
                 key_outcomes.append(None)
@@ -735,6 +816,7 @@ class StorageService:
                 target = _unique_group_target(
                     target,
                     [companion.suffix for companion, _ in companion_rows.get(key, [])],
+                    reserved=planned_targets,
                 )
             if target == source:
                 skipped.append({"name": source.name, "reason": "源和目标相同"})
@@ -766,7 +848,12 @@ class StorageService:
 
         for source, rel in standalone_rows:
             if source.is_dir():
+                if classifier is not None:
+                    continue
                 dir_tasks.append((source, dest / rel))
+                continue
+            if classifier is not None:
+                skipped.append({"name": source.name, "reason": "自动分类时忽略零散文件"})
                 continue
             if audio_only and source.suffix.lower() not in (AUDIO_EXTS | COMPANION_EXTS):
                 skipped.append({"name": source.name, "reason": "非音频文件"})
@@ -791,6 +878,8 @@ class StorageService:
         return {
             "sources": len(sources), "dest": {"scope": dest_scope, "path": str(dest)},
             "strategy": strategy, "mode": mode, "tasks": tasks, "skipped": skipped,
+            "auto_classify": classifier is not None, "classify_mode": classify_mode,
+            "only_existing": only_existing,
             "source_dirs": source_dirs, "source_paths": [str(path) for path in source_paths],
             "files": sum(1 for task in tasks if not task.get("directory")),
             "bytes": total_bytes, "total": total_bytes,
