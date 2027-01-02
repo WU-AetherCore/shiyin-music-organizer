@@ -1759,9 +1759,9 @@ def navidrome_test():
 
 @bp.post("/navidrome/rescan")
 def navidrome_rescan():
-    from ..navidrome import refresh_missing_artwork, remap_missing_files, trigger_rescan
+    from ..navidrome import ensure_sync, refresh_missing_artwork, remap_missing_files
 
-    ok, message = trigger_rescan(_cfg(), _paths(), full=True)
+    ok, message = ensure_sync(_cfg(), _paths(), full=True, allow_repair=True, force_repair=True)
     try:
         _remap_ok, remap_message = remap_missing_files(_cfg(), _paths())
         message = f"{message}；{remap_message}"

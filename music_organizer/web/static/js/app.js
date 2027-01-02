@@ -4151,7 +4151,7 @@ function settingRow(name, desc, control) {
 function integrationSyncHtml(cfg, key) {
   const data = (cfg && cfg[key]) || {};
   if (!data.enabled) return `<div class="integration-sync muted" data-sync-status="${key}">未启用联动</div>`;
-  if (!data.last_sync_at) return `<div class="integration-sync muted" data-sync-status="${key}">尚未同步 · 修复或点「立即刷新」后显示结果</div>`;
+  if (!data.last_sync_at) return `<div class="integration-sync muted" data-sync-status="${key}">尚未检查 · 自动检查或点「立即同步」后显示结果</div>`;
   const ok = Boolean(data.last_sync_ok);
   return `<div class="integration-sync ${ok ? 'sync-ok' : 'sync-fail'}" data-sync-status="${key}">
     <span class="sync-dot"></span>
@@ -4273,20 +4273,22 @@ function renderSettings() {
           <div class="setting-row"><div class="info"><div class="setting-name">访问地址</div><div class="setting-desc">手机 / 平板与树莓派在同一局域网即可</div></div><div class="setting-control"><code class="mono" style="font-size:11px">http://${esc(location.hostname)}:${cfg.web.port}</code></div></div>
           <p class="settings-note">${hasPassword ? `密码保护已开启；${Number(s.device_remember_days || 0) > 0 ? `本设备 ${Number(s.device_remember_days || 0)} 天内免密码登录` : '本设备每次刷新或重新进入都需要输入密码'}。` : '当前无密码，仅建议在可信局域网内使用；如需外网访问请配置 HTTPS 反向代理。'}</p>`)}
 
-        ${settingsCard('play', 'Navidrome 联动', '修复完成后让音乐服务器重新扫描', `
+        ${settingsCard('play', 'Navidrome 联动', '自动保持曲目同步，数据库损坏时自动备份修复', `
           ${settingRow('启用联动', '通过 Subsonic API 通知 Navidrome', `<label class="toggle"><input type="checkbox" data-setting="navidrome.enabled" ${cfg.navidrome.enabled ? 'checked' : ''}><span></span></label>`)}
           <label class="field" style="margin-bottom:10px"><span>服务器地址</span><input class="input" data-setting="navidrome.url" value="${esc(cfg.navidrome.url || '')}" placeholder="http://192.168.1.100:4533"></label>
           <div class="form-inline">
             <label class="field"><span>用户名</span><input class="input" data-setting="navidrome.username" value="${esc(cfg.navidrome.username || '')}"></label>
             <label class="field"><span>密码</span><input class="input" type="password" data-setting="navidrome.password" value="" placeholder="留空则不修改"></label>
           </div>
+          ${settingRow('自动保持同步', '定期比对曲库与 Navidrome 曲目数；发现缺少歌曲时自动重新扫描', `<label class="toggle"><input type="checkbox" data-setting="navidrome.auto_sync" ${cfg.navidrome.auto_sync !== false ? 'checked' : ''}><span></span></label>`)}
+          ${settingRow('数据库损坏时自动修复', '扫描报数据库损坏时，自动备份旧库并重建数据库（需要服务用户可以运行 docker）', `<label class="toggle"><input type="checkbox" data-setting="navidrome.auto_repair" ${cfg.navidrome.auto_repair !== false ? 'checked' : ''}><span></span></label>`)}
           ${settingRow('修复后自动扫描', '每轮批量修复结束后自动触发一次扫描', `<label class="toggle"><input type="checkbox" data-setting="navidrome.rescan_after_fix" ${cfg.navidrome.rescan_after_fix ? 'checked' : ''}><span></span></label>`)}
           ${settingRow('刷新缺失封面', '通过 docker 调用 Navidrome artwork reprocess；需要服务用户有 docker 权限', `<label class="toggle"><input type="checkbox" data-setting="navidrome.refresh_artwork" ${cfg.navidrome.refresh_artwork ? 'checked' : ''}><span></span></label>`)}
           ${settingRow('清理缺失记录', '自动把移动/改标签后留下的幽灵记录重映射到现有文件', `<label class="toggle"><input type="checkbox" data-setting="navidrome.remap_missing" ${cfg.navidrome.remap_missing ? 'checked' : ''}><span></span></label>`)}
-          <div style="display:flex;gap:8px;margin-top:14px"><button class="btn btn-ghost btn-sm" data-action="test-navidrome">测试连接</button><button class="btn btn-ghost btn-sm" data-action="navidrome-rescan">立即扫描</button></div>
+          <div style="display:flex;gap:8px;margin-top:14px"><button class="btn btn-ghost btn-sm" data-action="test-navidrome">测试连接</button><button class="btn btn-ghost btn-sm" data-action="navidrome-rescan">立即同步</button></div>
           <div id="navidromeResult" class="modal-note" style="margin-top:10px"></div>
           ${integrationSyncHtml(cfg, 'navidrome')}
-          <p class="settings-note">${cfg.navidrome.enabled ? '联动已启用；修复完成后会自动触发一次扫描。' : '当前未启用；保存并测试连接后可开启自动扫描。'}</p>`)}
+          <p class="settings-note">${cfg.navidrome.enabled ? '联动已启用；会自动核对曲目数，缺少歌曲会重新扫描，数据库损坏时自动备份修复并重扫。' : '当前未启用；保存并测试连接后可开启自动同步与修复。'}</p>`)}
 
         ${settingsCard('play', 'Jellyfin 联动', '修复完成后让 Jellyfin 刷新媒体库', `
           <div class="settings-head" style="margin-bottom:12px"><div><div class="settings-title" style="font-size:13px">API Key 状态</div><div class="settings-sub">在 Jellyfin 控制台 → 高级 → API 密钥中创建</div></div><span class="badge ${hasJellyKey ? 'badge-ok' : 'badge-warn'}" style="margin-left:auto">${hasJellyKey ? '已配置' : '未配置'}</span></div>
@@ -6550,11 +6552,15 @@ async function handleAction(action, el, event) {
     }
     case 'navidrome-rescan': {
       const box = $('#navidromeResult');
+      const button = $('[data-action="navidrome-rescan"]');
+      if (button) button.disabled = true;
+      if (box) box.textContent = '正在同步；如发现数据库损坏会自动备份并修复，请稍候…';
       try {
         const res = await api('/api/navidrome/rescan', { method: 'POST' });
         if (box) box.innerHTML = `<span style="color:${res.ok ? 'var(--green)' : 'var(--red)'}">${esc(res.message)}</span>`;
         updateIntegrationSync('navidrome', res.last_sync);
       } catch (err) { if (box) box.textContent = err.message; }
+      finally { if (button) button.disabled = false; }
       break;
     }
     case 'test-jellyfin':

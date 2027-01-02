@@ -51,6 +51,7 @@ class Automation:
         self._changed_at: Optional[datetime] = None
         self._startup_scan_done = False
         self._timing_audited = False
+        self._navidrome_busy = False
         self._started_at = datetime.now()
         self._last_error = ""
         self._last_tick = ""
@@ -91,6 +92,7 @@ class Automation:
             self._audit_timing(now)
             self._auto_timing_fix(now)
             self._scheduled_fix(now)
+            self._navidrome_sync(now)
 
     def _scan_running(self) -> bool:
         return bool(self.manager.running("scan"))
@@ -258,6 +260,50 @@ class Automation:
             title=f"每日自动修复 · {len(ids)} 首",
         )
         db.log_activity("每日自动修复", "ok", f"已排队 {len(ids)} 首", source="auto", paths=self.paths)
+
+    def _navidrome_sync(self, now: datetime) -> None:
+        """定期核对 Navidrome 数量；缺少歌曲时重扫，数据库损坏时自动修复。"""
+        if not self.config.get("navidrome.enabled"):
+            return
+        if not self.config.get("navidrome.auto_sync", True):
+            return
+        if self._navidrome_busy or self._scan_running() or self._fix_running():
+            return
+        try:
+            interval = max(1, int(self.config.get("navidrome.check_interval_min") or 5))
+        except (TypeError, ValueError):
+            interval = 5
+        last = _parse_iso(str(self.config.get("navidrome.last_check_at") or ""))
+        if last and now - last < timedelta(minutes=interval):
+            return
+        self.config.set("navidrome.last_check_at", now.isoformat(timespec="seconds")).save()
+        self._navidrome_busy = True
+        allow_repair = bool(self.config.get("navidrome.auto_repair", True))
+
+        def run() -> None:
+            ok, message = False, "Navidrome 同步检查未完成"
+            try:
+                from . import navidrome
+
+                ok, message = navidrome.ensure_sync(
+                    self.config, self.paths, full=True, allow_repair=allow_repair,
+                )
+            except Exception as exc:
+                ok, message = False, f"Navidrome 自动同步失败：{exc}"
+            try:
+                self.config.set("navidrome.last_sync_at", datetime.now().isoformat(timespec="seconds"))
+                self.config.set("navidrome.last_sync_ok", bool(ok))
+                self.config.set("navidrome.last_sync_message", str(message or "")[:300]).save()
+                db.log_activity(
+                    "Navidrome 同步", "ok" if ok else "warn",
+                    str(message or "")[:200], source="auto", paths=self.paths,
+                )
+            except Exception:
+                pass
+            finally:
+                self._navidrome_busy = False
+
+        threading.Thread(target=run, name="morg-navidrome-sync", daemon=True).start()
 
     # ------------------------------------------------------------------
     def status(self) -> Dict[str, Any]:

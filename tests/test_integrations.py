@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -74,6 +75,119 @@ def test_navidrome_trigger_uses_full_scan(env, monkeypatch):
     ok, message = navidrome.trigger_rescan(cfg, env["paths"], full=True)
     assert ok, message
     assert calls and calls[0][1].get("fullScan") == "true"
+
+
+def _navidrome_cfg(env, **extra):
+    cfg = env["config"]
+    cfg.update({
+        "navidrome": {
+            "enabled": True, "url": "http://navidrome:4533", "username": "u", "password": "p",
+            **extra,
+        },
+    })
+    return cfg
+
+
+def test_navidrome_ensure_sync_healthy_skips_rescan(env, monkeypatch):
+    cfg = _navidrome_cfg(env)
+    calls = []
+    monkeypatch.setattr(navidrome, "_library_total", lambda paths: 10)
+    monkeypatch.setattr(navidrome, "_sqlite_integrity", lambda config, info=None: True)
+    monkeypatch.setattr(navidrome, "scan_status", lambda config, paths=None: {"scanning": False, "count": 10, "error": ""})
+    monkeypatch.setattr(navidrome, "trigger_rescan", lambda config, paths, full=True: calls.append("scan") or (True, "ok"))
+    ok, message = navidrome.ensure_sync(cfg, env["paths"])
+    assert ok and "10" in message, message
+    assert not calls
+
+
+def test_navidrome_ensure_sync_rescans_when_counts_differ(env, monkeypatch):
+    cfg = _navidrome_cfg(env)
+    scans = []
+    monkeypatch.setattr(navidrome, "_library_total", lambda paths: 10)
+    monkeypatch.setattr(navidrome, "scan_status", lambda config, paths=None: {"scanning": False, "count": 8, "error": ""})
+    monkeypatch.setattr(navidrome, "_sqlite_integrity", lambda config, info=None: True)
+
+    def fake_wait(config, paths=None, full=True, timeout=180.0):
+        scans.append(full)
+        return {"scanning": False, "count": 10, "error": ""}, ""
+
+    monkeypatch.setattr(navidrome, "_trigger_and_wait", fake_wait)
+    ok, message = navidrome.ensure_sync(cfg, env["paths"])
+    assert ok, message
+    assert scans == [True]
+    assert "曲库 10 首 / Navidrome 10 首" in message, message
+
+
+def test_navidrome_ensure_sync_repairs_malformed_database(env, monkeypatch):
+    cfg = _navidrome_cfg(env)
+    repaired = []
+    scans = []
+    monkeypatch.setattr(navidrome, "_library_total", lambda paths: 10)
+    monkeypatch.setattr(
+        navidrome, "scan_status",
+        lambda config, paths=None: {"scanning": False, "count": 8, "error": "persisting album x: database disk image is malformed"},
+    )
+    monkeypatch.setattr(navidrome, "_sqlite_integrity", lambda config, info=None: False)
+    monkeypatch.setattr(navidrome, "repair_database", lambda config: repaired.append(True) or (True, "已自动修复数据库"))
+
+    def fake_wait(config, paths=None, full=True, timeout=180.0):
+        scans.append(full)
+        return {"scanning": False, "count": 10, "error": ""}, ""
+
+    monkeypatch.setattr(navidrome, "_trigger_and_wait", fake_wait)
+    ok, message = navidrome.ensure_sync(cfg, env["paths"])
+    assert ok, message
+    assert repaired == [True]
+    assert scans == [True]
+    assert "已自动修复" in message, message
+
+
+def test_navidrome_ensure_sync_repair_cooldown(env, monkeypatch):
+    cfg = _navidrome_cfg(env, last_repair_attempt_at=datetime.now().isoformat(timespec="seconds"))
+    repaired = []
+    monkeypatch.setattr(navidrome, "_library_total", lambda paths: 10)
+    monkeypatch.setattr(
+        navidrome, "scan_status",
+        lambda config, paths=None: {"scanning": False, "count": 8, "error": "database disk image is malformed"},
+    )
+    monkeypatch.setattr(navidrome, "_sqlite_integrity", lambda config, info=None: False)
+    monkeypatch.setattr(navidrome, "repair_database", lambda config: repaired.append(True) or (True, "repaired"))
+    ok, message = navidrome.ensure_sync(cfg, env["paths"])
+    assert not ok
+    assert "10 分钟" in message, message
+    assert not repaired
+
+
+def test_navidrome_repair_database_uses_dump_and_backup(env, monkeypatch):
+    cfg = _navidrome_cfg(env)
+    commands = []
+
+    class Proc:
+        returncode = 0
+        stdout = "REPAIRED_BY_DUMP 845"
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        commands.append(cmd)
+        return Proc()
+
+    monkeypatch.setattr(navidrome, "_container_info", lambda config: ({
+        "docker": "/usr/bin/docker", "container": "wu-navidrome",
+        "image": "deluan/navidrome:latest", "running": True,
+        "data_dir": "/data", "db_path": "/data/navidrome.db",
+        "source": "/opt/wuapps/navidrome/data",
+    }, ""))
+    monkeypatch.setattr(navidrome.subprocess, "run", fake_run)
+    monkeypatch.setattr(navidrome, "_wait_api_ready", lambda config, timeout=60.0: True)
+    ok, message = navidrome.repair_database(cfg)
+    assert ok, message
+    assert any(cmd[:2] == ["/usr/bin/docker", "stop"] for cmd in commands)
+    repair_run = next(cmd for cmd in commands if cmd[1:3] == ["run", "--rm"])
+    script = " ".join(str(part) for part in repair_run)
+    assert ".dump" in script and "REINDEX" in script and "PRAGMA integrity_check" in script, script
+    assert "backup/corrupt-" in script, script
+    assert cfg.get("navidrome.last_repair_at")
+    assert "已自动备份并修复" in message
 
 
 def test_navidrome_refreshes_absent_artwork_via_docker(env, monkeypatch):
