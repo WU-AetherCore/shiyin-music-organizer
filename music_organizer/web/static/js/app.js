@@ -4282,13 +4282,15 @@ function renderSettings() {
           </div>
           ${settingRow('自动保持同步', '定期比对曲库与 Navidrome 曲目数；发现缺少歌曲时自动重新扫描', `<label class="toggle"><input type="checkbox" data-setting="navidrome.auto_sync" ${cfg.navidrome.auto_sync !== false ? 'checked' : ''}><span></span></label>`)}
           ${settingRow('数据库损坏时自动修复', '扫描报数据库损坏时，自动备份旧库并重建数据库（需要服务用户可以运行 docker）', `<label class="toggle"><input type="checkbox" data-setting="navidrome.auto_repair" ${cfg.navidrome.auto_repair !== false ? 'checked' : ''}><span></span></label>`)}
+          ${settingRow('自动补全歌手头像', '把歌手图片写入音乐目录 artist-images 并通知 Navidrome 刷新；新歌手会自动补图', `<label class="toggle"><input type="checkbox" data-setting="navidrome.artist_sync" ${cfg.navidrome.artist_sync !== false ? 'checked' : ''}><span></span></label>`)}
           ${settingRow('修复后自动扫描', '每轮批量修复结束后自动触发一次扫描', `<label class="toggle"><input type="checkbox" data-setting="navidrome.rescan_after_fix" ${cfg.navidrome.rescan_after_fix ? 'checked' : ''}><span></span></label>`)}
           ${settingRow('刷新缺失封面', '通过 docker 调用 Navidrome artwork reprocess；需要服务用户有 docker 权限', `<label class="toggle"><input type="checkbox" data-setting="navidrome.refresh_artwork" ${cfg.navidrome.refresh_artwork ? 'checked' : ''}><span></span></label>`)}
           ${settingRow('清理缺失记录', '自动把移动/改标签后留下的幽灵记录重映射到现有文件', `<label class="toggle"><input type="checkbox" data-setting="navidrome.remap_missing" ${cfg.navidrome.remap_missing ? 'checked' : ''}><span></span></label>`)}
           <div style="display:flex;gap:8px;margin-top:14px"><button class="btn btn-ghost btn-sm" data-action="test-navidrome">测试连接</button><button class="btn btn-ghost btn-sm" data-action="navidrome-rescan">立即同步</button></div>
           <div id="navidromeResult" class="modal-note" style="margin-top:10px"></div>
           ${integrationSyncHtml(cfg, 'navidrome')}
-          <p class="settings-note">${cfg.navidrome.enabled ? '联动已启用；会自动核对曲目数，缺少歌曲会重新扫描，数据库损坏时自动备份修复并重扫。' : '当前未启用；保存并测试连接后可开启自动同步与修复。'}</p>`)}
+          <div class="modal-note" data-artist-sync-status="navidrome" style="margin-top:8px">${cfg.navidrome.last_artist_sync_message ? `${esc(cfg.navidrome.last_artist_sync_message)}${cfg.navidrome.last_artist_sync_at ? ' · ' + esc(relativeTime(cfg.navidrome.last_artist_sync_at)) : ''}` : '歌手头像：尚未同步（自动或点「立即同步」后补全）'}</div>
+          <p class="settings-note">${cfg.navidrome.enabled ? '联动已启用；会自动核对曲目数并补齐歌手头像（含新歌手），数据库损坏时自动备份修复并重扫。' : '当前未启用；保存并测试连接后可开启自动同步、修复与歌手头像补全。'}</p>`)}
 
         ${settingsCard('play', 'Jellyfin 联动', '修复完成后让 Jellyfin 刷新媒体库', `
           <div class="settings-head" style="margin-bottom:12px"><div><div class="settings-title" style="font-size:13px">API Key 状态</div><div class="settings-sub">在 Jellyfin 控制台 → 高级 → API 密钥中创建</div></div><span class="badge ${hasJellyKey ? 'badge-ok' : 'badge-warn'}" style="margin-left:auto">${hasJellyKey ? '已配置' : '未配置'}</span></div>

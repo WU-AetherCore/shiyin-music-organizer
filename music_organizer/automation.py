@@ -52,6 +52,7 @@ class Automation:
         self._startup_scan_done = False
         self._timing_audited = False
         self._navidrome_busy = False
+        self._artist_busy = False
         self._started_at = datetime.now()
         self._last_error = ""
         self._last_tick = ""
@@ -93,6 +94,7 @@ class Automation:
             self._auto_timing_fix(now)
             self._scheduled_fix(now)
             self._navidrome_sync(now)
+            self._navidrome_artists(now)
 
     def _scan_running(self) -> bool:
         return bool(self.manager.running("scan"))
@@ -304,6 +306,46 @@ class Automation:
                 self._navidrome_busy = False
 
         threading.Thread(target=run, name="morg-navidrome-sync", daemon=True).start()
+
+    def _navidrome_artists(self, now: datetime) -> None:
+        """为所有歌手（含新歌手）补齐 Navidrome 头像文件并刷新头像缓存。"""
+        if not self.config.get("navidrome.enabled"):
+            return
+        if not self.config.get("navidrome.artist_sync", True):
+            return
+        if self._artist_busy or self._navidrome_busy or self._scan_running():
+            return
+        try:
+            interval = max(1, int(self.config.get("navidrome.artist_sync_interval_min") or 5))
+        except (TypeError, ValueError):
+            interval = 5
+        last = _parse_iso(str(self.config.get("navidrome.last_artist_check_at") or ""))
+        if last and now - last < timedelta(minutes=interval):
+            return
+        self.config.set("navidrome.last_artist_check_at", now.isoformat(timespec="seconds")).save()
+        self._artist_busy = True
+
+        def run() -> None:
+            ok, message = False, "歌手头像同步未完成"
+            try:
+                from . import navidrome
+
+                ok, message = navidrome.sync_artist_images(self.config, self.paths)
+            except Exception as exc:
+                ok, message = False, f"歌手头像同步失败：{exc}"
+            try:
+                self.config.set("navidrome.last_artist_sync_at", datetime.now().isoformat(timespec="seconds"))
+                self.config.set("navidrome.last_artist_sync_message", str(message or "")[:300]).save()
+                db.log_activity(
+                    "歌手头像同步", "ok" if ok else "warn",
+                    str(message or "")[:200], source="auto", paths=self.paths,
+                )
+            except Exception:
+                pass
+            finally:
+                self._artist_busy = False
+
+        threading.Thread(target=run, name="morg-artist-images", daemon=True).start()
 
     # ------------------------------------------------------------------
     def status(self) -> Dict[str, Any]:

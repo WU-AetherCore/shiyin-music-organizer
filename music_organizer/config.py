@@ -153,6 +153,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "auto_sync": True,
         "auto_repair": True,
         "check_interval_min": 5,
+        "artist_sync": True,
+        "artist_sync_interval_min": 5,
         "last_sync_at": "",
         "last_sync_ok": False,
         "last_sync_message": "",
@@ -160,6 +162,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "last_repair_at": "",
         "last_repair_attempt_at": "",
         "last_repair_message": "",
+        "last_artist_check_at": "",
+        "last_artist_sync_at": "",
+        "last_artist_sync_message": "",
     },
     "jellyfin": {
         "enabled": False,

@@ -40,7 +40,9 @@ def _merge_key(key: str, keys: Iterable[str]) -> str:
         if other == key or len(other) < 3 or not key.endswith(other):
             continue
         prefix = key[: -len(other)]
-        if prefix and all(ord(ch) < 128 for ch in prefix):
+        # 只允许“拉丁前缀 + 中文名”，避免 BLACKPINK 被误并入 IN-K 这类英文名后缀。
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in other)
+        if prefix and all(ord(ch) < 128 for ch in prefix) and has_cjk:
             return other
     # 拉丁字母歌手名的轻微拼写差异（如 LamaMaboo / LamaManboo）
     if len(key) >= 5 and key.isascii():
@@ -222,4 +224,3 @@ def _search_itunes_artist(query: str) -> str:
         if artist_value == wanted or artist_value.startswith(wanted):
             return art
     return fallback
-
